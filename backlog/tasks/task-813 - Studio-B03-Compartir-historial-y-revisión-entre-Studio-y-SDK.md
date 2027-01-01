@@ -1,11 +1,11 @@
 ---
 id: TASK-813
 title: Studio B03 | Compartir historial y revisión entre Studio y SDK
-status: To Do
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
-updated_date: '2027-01-01T22:23:30Z'
+updated_date: '2027-01-01T23:22:10Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -47,6 +47,12 @@ Entregar el cambio acotado y prueba cruzada de revisiones, historial y hashes. D
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar prueba cruzada de revisiones, historial y hashes y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reapertura por regresión de AC2 (UI-C15) detectada sobre 3a99883. Los recibos del cierre anterior corresponden a otra revisión. Al cancelar el arrastre de una posición entera quedaba un borrador espurio. El piloto 10 separa la vista previa del documento y conserva los cambios anteriores. Control focal en play-window con e102_stanley_preview_preserves_clean_scene_and_prior_draft. Pendientes la matriz B03 y los recibos sobre el candidato.
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 

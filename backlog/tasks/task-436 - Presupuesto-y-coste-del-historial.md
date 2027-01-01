@@ -1,10 +1,10 @@
 ---
 id: TASK-436
 title: Presupuesto y coste del historial
-status: Done
+status: In Progress
 assignee: []
 created_date: '2026-12-25T21:08:18Z'
-updated_date: '2026-12-25T21:50:31Z'
+updated_date: '2027-01-01T23:05:47Z'
 labels:
   - deuda-tecnica
   - consolidacion-r7
@@ -29,9 +29,15 @@ Antecedentes: TASK-344, TASK-410
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Documentar límite flexible o estricto y fallback
-- [x] #2 Preservar historial sin expulsiones silenciosas nuevas
+- [ ] #2 Preservar historial sin expulsiones silenciosas nuevas
 - [x] #3 Comparar asignaciones y tiempo, adoptar optimización solo con beneficio
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Reapertura de AC2 sobre 3a99883. La suma de usize::MAX y 1 desbordaba el contador antes de aplicar el presupuesto. El piloto 11 expulsa las entradas antiguas antes de sumar y conserva la excepción de la entrada grande única. Regresión byte_budget_evicts_oldest_when_sum_overflows_usize. El benchmark del cierre anterior corresponde al contador original. Pendientes la verificación integral y los recibos de esta revisión.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

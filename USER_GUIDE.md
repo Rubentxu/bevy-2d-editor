@@ -21,6 +21,10 @@ bevy2d uninstall       # desinstala solo los ficheros propios
 
 Full paths, verification, recovery and the manual tar alternative: [README — Download](README.md#download-no-build). The editor itself is the same web app described below; project data stays in your browser (OPFS).
 
+## Recover a move in native Studio
+
+Press **Esc** during a drag to return to the starting position. Earlier unsaved edits keep their draft. If Studio closes unexpectedly after you finish a move, reopen the scene and choose **Recover draft**. Check the position on the canvas before pressing **Ctrl+S** to save. If you have already made new edits, undo them before recovering the pending draft.
+
 ## Place a sprite in 60 seconds
 
 ![Scene with entities](docs/screenshots/03-scene-with-entities.png)

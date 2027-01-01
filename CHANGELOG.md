@@ -4,6 +4,11 @@ All notable changes to Bevy 2D Editor are documented here. The project follows s
 
 ## Unreleased
 
+### Fixed
+
+- Cancelling a drag in native Studio preserves earlier edits without saving the preview. Recovering a draft updates the canvas immediately (TASK-813, TASK-817).
+- Undo history now evicts older entries before the estimated byte count can overflow (TASK-436).
+
 ### TASK-629 (RS-05) — TypeScript SDK retired from product and release
 
 - The `@bevy2d/editor-sdk` npm package (`frontend/src/sdk`) is

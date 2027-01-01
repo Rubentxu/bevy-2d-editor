@@ -93,6 +93,7 @@ enum SwitchMode {
 /// stays byte-identical until an explicit save.
 #[derive(Clone, Debug)]
 struct DraftFile {
+    file_revision: String,
     base_revision: String,
     saved_at_ms: u64,
     json: Value,
@@ -251,7 +252,29 @@ fn draft_path_for(scene: &Path) -> PathBuf {
     scene.with_file_name(name)
 }
 
-fn write_draft_file(scene: &Path, json: &Value, base_revision: &str) -> Result<(), String> {
+fn checked_draft(path: &Path, expected: &str) -> Result<Vec<u8>, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if content_revision(&bytes) != expected {
+        return Err("Draft changed externally; reopen to review".into());
+    }
+    Ok(bytes)
+}
+
+fn remove_draft(scene: &Path, expected: &str) -> Result<(), String> {
+    let path = draft_path_for(scene);
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    checked_draft(&path, expected)?;
+    fs::remove_file(path).map_err(|e| e.to_string())
+}
+
+fn write_draft_file(
+    scene: &Path,
+    json: &Value,
+    base_revision: &str,
+    owned: Option<&str>,
+) -> Result<String, String> {
     let doc = serde_json::json!({
         "base_revision": base_revision,
         "saved_at_ms": now_ms(),
@@ -259,13 +282,25 @@ fn write_draft_file(scene: &Path, json: &Value, base_revision: &str) -> Result<(
     });
     let mut bytes = serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())?;
     bytes.push(b'\n');
-    fs::write(draft_path_for(scene), bytes).map_err(|e| e.to_string())
+    let path = draft_path_for(scene);
+    if let Some(expected) = owned
+        && path.try_exists().map_err(|e| e.to_string())?
+    {
+        let baseline = checked_draft(&path, expected)?;
+        write_checked(&path, &baseline, &bytes)?;
+    } else {
+        fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(content_revision(&bytes))
 }
 
 fn read_draft_file(scene: &Path) -> Option<DraftFile> {
     let raw = fs::read(draft_path_for(scene)).ok()?;
     let doc = serde_json::from_slice::<Value>(&raw).ok()?;
     Some(DraftFile {
+        file_revision: content_revision(&raw),
         base_revision: doc["base_revision"].as_str()?.to_owned(),
         saved_at_ms: doc["saved_at_ms"].as_u64().unwrap_or_default(),
         json: doc["scene"].clone(),
@@ -341,6 +376,7 @@ struct Gesture {
     entity_id: String,
     from: Vec2,
     preview: Vec2,
+    dirty_before: bool,
 }
 
 // ─── TASK-818 (Studio E1-02): place/adjust from scene, tree ──
@@ -470,6 +506,8 @@ pub(super) struct Studio {
     /// An interruption draft found at open, awaiting an
     /// explicit recover/discard choice (TASK-817).
     pending_draft: Option<DraftFile>,
+    /// Only a draft written or explicitly recovered here belongs to this edit.
+    owned_draft_revision: Option<String>,
     /// Contextual help is open: canvas shortcuts are inert
     /// until it closes (UI-C05 negative).
     help: bool,
@@ -771,6 +809,7 @@ impl Studio {
             recents_path: recents_path.map(Path::to_path_buf),
             pending_switch: None,
             pending_draft,
+            owned_draft_revision: None,
             help: false,
             field_edit: None,
             view_stash: std::collections::BTreeMap::new(),
@@ -788,16 +827,24 @@ impl Studio {
         static NULL: Value = Value::Null;
         self.selected_entity().unwrap_or(&NULL)
     }
-    fn position(&self) -> Option<Vec2> {
-        translation_of(self.selected_entity()?)
+    /// Both inspector and id-based consumers see the live preview.
+    fn displayed_position(&self, entity: &Value) -> Option<Vec2> {
+        if let Some(gesture) = &self.gesture
+            && entity["id"] == gesture.entity_id
+        {
+            return Some(gesture.preview);
+        }
+        translation_of(entity)
     }
-    /// Envelope position of one entity by id.
+    fn position(&self) -> Option<Vec2> {
+        self.displayed_position(self.selected_entity()?)
+    }
     fn position_of(&self, entity_id: &str) -> Option<Vec2> {
         let entity = self.json["entities"]
             .as_array()?
             .iter()
             .find(|e| e["id"] == entity_id)?;
-        translation_of(entity)
+        self.displayed_position(entity)
     }
     /// Stable id of the selection (TASK-818): tree, canvas,
     /// inspector and restore all address entities by id, never
@@ -914,15 +961,30 @@ impl Studio {
             eprintln!("studio: recents not saved: {e}");
         }
     }
-    /// Autosave the working copy as the scene's interruption
-    /// draft (only while dirty). A failed draft write warns in
-    /// the status but never blocks editing or saving.
+    fn clear_owned_draft(&mut self) -> Result<(), String> {
+        if let Some(revision) = &self.owned_draft_revision {
+            remove_draft(&self.scene_path, revision)?;
+            self.owned_draft_revision = None;
+        }
+        Ok(())
+    }
+    /// Mirror committed edits only. Returning to the saved scene via
+    /// Undo or Redo must also retire this edit's interruption draft.
     fn autosave_draft(&mut self) {
         if !self.dirty {
+            if let Err(e) = self.clear_owned_draft() {
+                self.status = format!("Draft not cleared: {e}");
+            }
             return;
         }
-        if let Err(e) = write_draft_file(&self.scene_path, &self.json, &self.revision) {
-            self.status = format!("Draft not saved: {e}");
+        match write_draft_file(
+            &self.scene_path,
+            &self.json,
+            &self.revision,
+            self.owned_draft_revision.as_deref(),
+        ) {
+            Ok(revision) => self.owned_draft_revision = Some(revision),
+            Err(e) => self.status = format!("Draft not saved: {e}"),
         }
     }
     /// Compare the pending draft against the last saved scene:
@@ -962,17 +1024,22 @@ impl Studio {
     /// saved scene file and the baseline revision identity are
     /// untouched — the recovery stays unsaved (dirty) until an
     /// explicit save replaces the last saved scene.
-    fn recover_draft(&mut self) -> Result<(), String> {
-        let draft = self.pending_draft.clone().ok_or("No draft to recover")?;
+    fn recover_draft(&mut self, world: &mut World) -> Result<(), String> {
+        if self.dirty {
+            return Err("Undo current edits before recovering a draft".into());
+        }
+        let draft = self.pending_draft.as_ref().ok_or("No draft to recover")?;
+        checked_draft(&draft_path_for(&self.scene_path), &draft.file_revision)?;
         let doc = projection(&draft.json, &self.scene_path)?;
         let keep_id = self
             .selected_entity()
             .and_then(|e| e["id"].as_str())
             .map(str::to_owned);
+        let draft = self.pending_draft.take().expect("draft validated above");
         self.json = draft.json;
         self.doc = doc;
-        self.gesture = None;
-        self.pending_draft = None;
+        self.sync_all_transforms(world);
+        self.owned_draft_revision = Some(draft.file_revision);
         let len = self.json["entities"].as_array().map_or(0, |a| a.len());
         self.selected = keep_id
             .and_then(|id| {
@@ -989,10 +1056,33 @@ impl Studio {
     }
     /// Discard the pending draft file only; the working copy
     /// (the saved scene, as opened) is unchanged.
-    fn discard_draft(&mut self) {
-        let _ = fs::remove_file(draft_path_for(&self.scene_path));
+    fn discard_draft(&mut self) -> Result<(), String> {
+        let draft = self.pending_draft.as_ref().ok_or("No draft to discard")?;
+        remove_draft(&self.scene_path, &draft.file_revision)?;
         self.pending_draft = None;
         self.status = "Draft discarded — saved scene unchanged".into();
+        Ok(())
+    }
+    fn sync_after_history_change(&mut self, world: &mut World) {
+        // TASK-818: undoing a placement/visibility also
+        // reconciles the envelope set and the live world.
+        self.reconcile_envelope_entities();
+        self.sync_translations_from_doc();
+        self.sync_live_entities(world);
+        for entity in doc_ids_of(&self.doc) {
+            self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
+        }
+        // TASK-819: generic fields (apply-back tweaks)
+        // mirror the same way translations do.
+        self.sync_component_fields_from_doc();
+        self.sync_all_transforms(world);
+        self.refresh_dirty();
+        if !self.dirty {
+            self.status = "Restored".into();
+        } else {
+            self.status = "Unsaved   Ctrl+S to save".into();
+        }
+        self.autosave_draft();
     }
     /// Whether the shared history can undo (top entry not yet undone).
     fn can_undo(&self) -> bool {
@@ -1009,7 +1099,7 @@ impl Studio {
             != Some(&self.json);
     }
     /// Position of `id` in the typed projection (transaction state),
-    /// as opposed to the envelope view (preview state).
+    /// independent of the current gesture preview.
     fn doc_position(&self, id: &str) -> Option<Vec2> {
         let entity = self.doc.entities.iter().find(|e| e.id.as_str() == id)?;
         let component = entity
@@ -1207,30 +1297,14 @@ impl Studio {
             }
         }
     }
-    /// Set the envelope + live transform of one entity (preview and
-    /// restore path; never touches the typed projection or history).
-    fn set_view_translation(
-        &mut self,
-        world: &mut World,
-        entity_id: &str,
-        pos: Vec2,
-    ) -> Result<(), String> {
+    /// Preview only on the canvas. A round trip through f32 would
+    /// otherwise rewrite integer or high-precision JSON coordinates.
+    fn set_view_translation(world: &mut World, entity_id: &str, pos: Vec2) -> Result<(), String> {
         let mut query = world.query::<(&SceneStableId, &mut Transform)>();
         let (_, mut transform) = query
             .iter_mut(world)
             .find(|(k, _)| k.0 == entity_id)
             .ok_or("Entity unavailable")?;
-        let entity = self.json["entities"]
-            .as_array_mut()
-            .and_then(|es| es.iter_mut().find(|e| e["id"] == entity_id))
-            .ok_or("Entity unavailable")?;
-        let t = entity["components"]
-            .as_array_mut()
-            .and_then(|cs| cs.iter_mut().find(|c| c["type_id"] == "editor.Transform2D"))
-            .and_then(|c| c.pointer_mut("/values/translation"))
-            .ok_or("Missing transform")?;
-        t["x"] = pos.x.into();
-        t["y"] = pos.y.into();
         transform.translation.x = pos.x;
         transform.translation.y = pos.y;
         Ok(())
@@ -1384,24 +1458,21 @@ impl Studio {
             entity_id: entity_id.to_owned(),
             from,
             preview: from,
+            dirty_before: self.dirty,
         });
         Ok(())
     }
     fn drag_to(&mut self, world: &mut World, pos: Vec2) -> Result<(), String> {
-        let entity_id = {
-            let gesture = self.gesture.as_mut().ok_or("No gesture in progress")?;
-            gesture.preview = pos;
-            gesture.entity_id.clone()
-        };
-        self.set_view_translation(world, &entity_id, pos)?;
-        self.refresh_dirty();
-        self.autosave_draft();
+        let gesture = self.gesture.as_mut().ok_or("No gesture in progress")?;
+        Self::set_view_translation(world, &gesture.entity_id, pos)?;
+        gesture.preview = pos;
+        self.dirty = gesture.dirty_before || pos != gesture.from;
         Ok(())
     }
     fn cancel_gesture(&mut self, world: &mut World) -> Result<(), String> {
         let gesture = self.gesture.take().ok_or("No gesture in progress")?;
-        self.set_view_translation(world, &gesture.entity_id, gesture.from)?;
-        self.refresh_dirty();
+        self.dirty = gesture.dirty_before;
+        Self::set_view_translation(world, &gesture.entity_id, gesture.from)?;
         self.status = "Gesture cancelled".into();
         Ok(())
     }
@@ -1410,8 +1481,8 @@ impl Studio {
         match self.confirm_move(world, &gesture.entity_id, gesture.from, gesture.preview) {
             Ok(()) => Ok(()),
             Err(e) => {
-                let _ = self.set_view_translation(world, &gesture.entity_id, gesture.from);
-                self.refresh_dirty();
+                self.dirty = gesture.dirty_before;
+                let _ = Self::set_view_translation(world, &gesture.entity_id, gesture.from);
                 Err(e)
             }
         }
@@ -1931,9 +2002,11 @@ impl Studio {
         self.dirty = false;
         // The saved scene now holds the work: the interruption
         // draft is obsolete (TASK-817 recovery lifecycle).
-        let _ = fs::remove_file(draft_path_for(&self.scene_path));
         self.pending_draft = None;
-        self.status = "Saved".into();
+        self.status = match self.clear_owned_draft() {
+            Ok(()) => "Saved".into(),
+            Err(e) => format!("Saved, draft not cleared: {e}"),
+        };
         println!("studio: saved {} rev={}", path.display(), self.revision);
         Ok(())
     }
@@ -2039,8 +2112,7 @@ impl Studio {
                 self.execute_open(world, target)
             }
             SwitchMode::Discard => {
-                let _ = fs::remove_file(draft_path_for(&self.scene_path));
-                self.pending_draft = None;
+                self.clear_owned_draft()?;
                 self.execute_open(world, target)
             }
             SwitchMode::Cancel => {
@@ -2653,13 +2725,8 @@ impl Studio {
             Action::SwitchSave => self.resolve_switch(world, SwitchMode::Save)?,
             Action::SwitchDiscard => self.resolve_switch(world, SwitchMode::Discard)?,
             Action::SwitchCancel => self.resolve_switch(world, SwitchMode::Cancel)?,
-            Action::RecoverDraft => self.recover_draft()?,
-            Action::DiscardDraft => {
-                if self.pending_draft.is_none() {
-                    return Err("No draft to discard".into());
-                }
-                self.discard_draft();
-            }
+            Action::RecoverDraft => self.recover_draft(world)?,
+            Action::DiscardDraft => self.discard_draft()?,
             Action::ToggleHelp => {
                 self.help = !self.help;
                 self.status = if self.help {
@@ -2738,42 +2805,14 @@ impl Studio {
                     .change_sets()
                     .undo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
-                // TASK-818: undoing a placement/visibility also
-                // reconciles the envelope set and the live world.
-                self.reconcile_envelope_entities();
-                self.sync_translations_from_doc();
-                self.sync_live_entities(world);
-                for entity in doc_ids_of(&self.doc) {
-                    self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
-                }
-                // TASK-819: generic fields (apply-back tweaks)
-                // mirror the same way translations do.
-                self.sync_component_fields_from_doc();
-                self.sync_all_transforms(world);
-                self.refresh_dirty();
-                if !self.dirty {
-                    self.status = "Restored".into();
-                } else {
-                    self.status = "Unsaved   Ctrl+S to save".into();
-                }
-                self.autosave_draft();
+                self.sync_after_history_change(world);
             }
             Action::Redo => {
                 self.service
                     .change_sets()
                     .redo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
-                self.reconcile_envelope_entities();
-                self.sync_translations_from_doc();
-                self.sync_live_entities(world);
-                for entity in doc_ids_of(&self.doc) {
-                    self.sync_live_visibility(world, &entity, self.doc_visible(&entity));
-                }
-                self.sync_component_fields_from_doc();
-                self.sync_all_transforms(world);
-                self.refresh_dirty();
-                self.status = "Unsaved   Ctrl+S to save".into();
-                self.autosave_draft();
+                self.sync_after_history_change(world);
             }
             Action::Build => {
                 if self.dirty {
@@ -3917,7 +3956,7 @@ mod tests {
 
         // Reopen: draft detected, saved scene untouched.
         let mut state = Studio::read_with(&scene, Some(&recents_path)).unwrap();
-        let (mut world, _) = studio_world(&dir, &scene, "floor", 3., 3.);
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 3., 3.);
         let draft = state.pending_draft.clone().expect("draft detected");
         assert_eq!(draft.base_revision, rev1);
         let diffs = state.draft_diffs();
@@ -3929,6 +3968,7 @@ mod tests {
 
         // Recover into the working copy only; save publishes.
         state.dispatch(&mut world, Action::RecoverDraft).unwrap();
+        assert_eq!(view_position(&world, floor), (3., 4.));
         assert_eq!(state.position(), Some(Vec2::new(3., 4.)));
         assert!(state.dirty);
         assert_eq!(state.revision, rev1, "recovery does not move the baseline");
@@ -3942,7 +3982,7 @@ mod tests {
         drop(state);
         let mut state = Studio::read_with(&scene, Some(&recents_path)).unwrap();
         assert!(state.pending_draft.is_some());
-        state.discard_draft();
+        state.discard_draft().unwrap();
         assert_eq!(state.position(), Some(Vec2::new(3., 4.)));
         assert!(!state.dirty);
         assert!(!draft_path_for(&scene).exists());
@@ -3952,10 +3992,7 @@ mod tests {
 
     /// R07-B4: recovering a draft must sync the live ECS Transform
     /// to the recovered document position (inspector == drawing).
-    /// RED on current code (2027-01-01): live (3,3) vs doc (3,4) —
-    /// `recover_draft` takes no World and never syncs ECS.
     #[test]
-    #[ignore = "R07-B4 red: recover leaves live Transform at saved pos; remove when recover syncs ECS"]
     fn r07_recover_draft_syncs_live_transform() {
         let (dir, scene) = project_fixture("r07-recover-sync");
         let recents_path = dir.join("recents.json");
@@ -3985,10 +4022,7 @@ mod tests {
     /// R07-B4: cancelling a gesture must not leave a draft of the
     /// preview: doc, live Transform and draft file all stay at the
     /// last confirmed position, and reopening never offers the preview.
-    /// RED on current code (2027-01-01): draft file holds preview
-    /// (9,9) after cancel; `cancel_gesture` never rewrites/removes it.
     #[test]
-    #[ignore = "R07-B4 red: cancel leaves preview draft file; remove when cancel clears/rewrites draft"]
     fn r07_cancel_gesture_leaves_no_preview_draft() {
         let (dir, scene) = project_fixture("r07-cancel-draft");
         let mut state = Studio::read(&scene).unwrap();
@@ -4466,6 +4500,100 @@ mod tests {
             Some(Vec2::new(-254.0, -116.0))
         );
         println!("e102-trace muelle select+X undo/redo/reopen ok");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_stanley_preview_preserves_clean_scene_and_prior_draft() {
+        let (dir, scene) = e102_muelle("e102-preview");
+        // Imported scenes may spell coordinates as integers, not f32 values.
+        let mut saved: Value = serde_json::from_slice(&fs::read(&scene).unwrap()).unwrap();
+        saved["entities"][0]["components"][0]["values"]["translation"] =
+            json!({"x": -270, "y": -116, "custom": true});
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(&scene, &bytes).unwrap();
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let (mut world, player) = studio_world(&dir, &scene, "player", -270., -116.);
+        let draft = draft_path_for(&scene);
+        let preview = |state: &mut Studio, world: &mut World| {
+            state
+                .dispatch(world, Action::BeginGesture("player".into()))
+                .unwrap();
+            state.dispatch(world, Action::DragTo(Vec2::ZERO)).unwrap();
+            assert_eq!(view_position(world, player), (0., 0.));
+        };
+
+        preview(&mut state, &mut world);
+        assert!(!draft.exists());
+        state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert_eq!(view_position(&world, player), (-270., -116.));
+        assert_eq!(state.json, saved);
+        assert!(!state.dirty && !state.can_undo() && !draft.exists());
+
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        let before = fs::read(&draft).unwrap();
+        let edited = state.json.clone();
+        preview(&mut state, &mut world);
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+        assert_eq!(state.json, edited);
+        assert!(state.dirty);
+        assert_eq!(view_position(&world, player), (-269., -116.));
+        assert_eq!(fs::read(&draft).unwrap(), before);
+        assert_eq!(fs::read(&scene).unwrap(), bytes);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_clean_undo_removes_only_own_draft() {
+        let (dir, scene) = e102_muelle("e102-clean-undo");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        let draft = draft_path_for(&scene);
+        let bytes = fs::read(&scene).unwrap();
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        assert!(draft.exists());
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert!(!state.dirty);
+        assert!(!draft.exists());
+        let reopened = Studio::read_with(&scene, None).unwrap();
+        assert!(reopened.pending_draft.is_none());
+
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        let mut external = fs::read(&draft).unwrap();
+        external.push(b' ');
+        fs::write(&draft, &external).unwrap();
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert!(!state.dirty);
+        assert_eq!(fs::read(&draft).unwrap(), external);
+        assert_eq!(fs::read(&scene).unwrap(), bytes);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn e102_pending_draft_survives_local_edits_and_rejects_stale_actions() {
+        let (dir, scene) = e102_muelle("e102-pending-draft");
+        let mut state = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &state);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        let draft = draft_path_for(&scene);
+        let mut original = fs::read(&draft).unwrap();
+        let mut reopened = Studio::read_with(&scene, None).unwrap();
+        let mut world = e102_world(&dir, &scene, &reopened);
+
+        reopened
+            .dispatch(&mut world, Action::Move(Vec2::Y))
+            .unwrap();
+        assert!(reopened.dispatch(&mut world, Action::RecoverDraft).is_err());
+        assert_eq!(reopened.position(), Some(Vec2::new(-270., -115.)));
+        reopened.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(fs::read(&draft).unwrap(), original);
+
+        original.push(b' ');
+        fs::write(&draft, &original).unwrap();
+        assert!(reopened.dispatch(&mut world, Action::RecoverDraft).is_err());
+        assert!(reopened.dispatch(&mut world, Action::DiscardDraft).is_err());
+        assert_eq!(reopened.position(), Some(Vec2::new(-270., -116.)));
+        assert_eq!(fs::read(&draft).unwrap(), original);
         fs::remove_dir_all(&dir).unwrap();
     }
 
