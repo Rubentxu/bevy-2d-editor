@@ -1,11 +1,11 @@
 ---
 id: TASK-821
 title: Studio E2-02 | Reempaquetar el atlas y conservar referencias de clips
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-01T10:20:02Z'
+updated_date: '2027-01-01T22:23:35Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -68,6 +68,18 @@ created: 2027-01-01T07:02:26Z
 ---
 
 Evidence by criterion on candidate mcode/task-821 (service 12b9850 + web phase): AC1 PASS Rust+web (preview impact trim/padding/page/uses/clips, confirm keeps ids/times/events; atlas_repack_821 ac1 + Playwright test1). AC2 PASS (pixel edit + pivot +2px cell24, undo-only-relocation keeps both edits, invalid trim keeps last valid). AC3 PASS domain (single undo source/pivot/pages/references; redo+reopen same rects; recomposed texture identical pixels) + web atlas-side undo PASS; live Bevy scene texture NOT_RUN (window not injectable). AC4 PASS Rust+CLI+web (clip edited between preview/confirm -> ClipConflict naming correr, nothing applied; oversized piece reports 512 limit, no partial pages, CLI file hash intact, exit4/exit5). AC5 PASS (padding 0 vs 2 reconstruction incl pivot displacement, inflated-rect disjointness, manual occupancy, sheet bounds). AC6 OPEN/PARTIAL: matrix rows UI-T10/T11/T13/T14/T15/T16/T18/T20(domain)/REF-ASE-11/REF-TP-02..09/INT-E2-02 PASS with evidence in docs/studio-consolidacion/paridad/E2-02.md; NOT_RUN declared: UI-T12, UI-T17 native gesture, UI-T19, REF-TP-01 web-selection (pre-existing partial via TASK-764), native window keyboard/mouse/focus/scale + visible texture, web clip-reference revert via panel Undo (no clip command in log yet; Rust service transaction proves it). Counts: Rust focal 17/17, Playwright focal 2/2, regressions atlas_cli_pack 5/5 texture_set 6/6 model atlas 8+18 scene_cli pin 1/1 task764 3/3 tsc clean inventory pass. Revert: service/CLI/bridge/panel are additive; revert phase commits to return to dc238f9 behavior (existing repack button unchanged).
+
+---
+
+created: 2027-01-01T22:23:35Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: reempaquetado probado como servicio; sin ruta real en ventana. Aceptación funcional (paridad.csv): UI-T10..UI-T20 BLOQUEADO (11); AC6 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-821", "obligations": [{"id": "UI-T10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T15", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T16", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T17", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T18", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T19", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T20", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

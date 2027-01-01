@@ -1,11 +1,11 @@
 ---
 id: TASK-818
 title: Studio E1-02 | Colocar y ajustar una entidad desde escena, árbol e inspector
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:19:35Z'
-updated_date: '2027-01-01T06:05:44Z'
+updated_date: '2027-01-01T22:23:32Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -79,6 +79,18 @@ Evidence by criterion (dispatch-level twins; bld rust, CARGO_TARGET_DIR=/var/tmp
 - AC6 OPEN per its own rule: INT-E1-02 dispatch PASS, live portion NOT_RUN. Rows: UI-C09 PARTIAL (Alt+arrows/PanBy + view math; hand/middle-drag live NOT_RUN, pan never moves entities), UI-C10 PARTIAL (+/-/F keys+buttons, clamp unit-proven; wheel and % readout NOT_RUN — not built), UI-C11 PARTIAL (G grid gizmos + symmetric Y-up segments unit-proven; ruler labels + live visual NOT_RUN), UI-C12 NOT_RUN (integer-scale sharpness/picking live), UI-S01 NOT_RUN (muelle visual compare 1280/1440; fixture mirrors prototype source data only), UI-S02 PARTIAL (rows by id dispatch; live row clicks NOT_RUN), UI-S03 PARTIAL (frontmost/Hidden pick pre-existing + id selection; live overlap click NOT_RUN), UI-S04 PARTIAL (resource buttons select the use by id, texture never rewritten by construction; image thumbnails NOT_RUN — PNG-name labels), UI-S05 PASS dispatch (both toggle paths, live Visibility, hidden pick guard, undo), UI-S06 PARTIAL (raise/lower+bounds+persistence+live Z; not history-tracked, declared), UI-S07 NOT_RUN (minimap not built), UI-S08 PASS dispatch (preview/confirm/cancel one-tx; live pointer NOT_RUN), UI-S09 PASS dispatch (Right+Shift+Up = -259,-115 exactly), UI-S10 PARTIAL (X/Y typed one-field-only PASS; rotation shown not typed-editable; px size display NOT_RUN without textures — authored scale shown), UI-S11 PARTIAL (texture/anchor/visibility per-entity PASS dispatch; live visual NOT_RUN), REF-XJ1 PASS dispatch (rename to same visible name, selection stays by id), REF-XD1 PARTIAL (regions without modal stack for edits + return-restore dispatch; live focus tour NOT_RUN), INT-E1-02 PARTIAL dispatch-only. E1-01 carry-over: UI-C02 NOT_RUN (four spaces not built), UI-C03 NOT_RUN (no resolution/scale captures), UI-C04 NOT_RUN (visual states uncompared live), UI-C06 PARTIAL (typed buffer gates canvas keys, Tab advances axes, Esc cancels; no widget focus ring — Bevy UI base here has no text-field widget), UI-C07 NOT_RUN (E3/E4 joint selection), UI-C08 PARTIAL (per-document view restore dispatch; live tour NOT_RUN).
 
 Integration notes: TASK-816 overlap NONE (verified read-only: origin/main..mcode/task-816 touches only playtest_app.rs, task816 test, B06 docs/backlog). Placement CreateEntity incl. game.PlatformCollider relies on the bin's registry-less CreateEntity path (no schema registry installed in bin; if one is installed later without a PlatformCollider schema, placement will reject UnknownSchema — future lane must seed it). AddCollisionSelected direct-appends when no registry (declared above); with a registry it confirms via AddComponent and surfaces UnknownSchema honestly if unseeded. Draw-order swap is not in shared history (no kernel reorder command). follow_player_camera gained an Option<Res<EditorViewState>> param (player-only apps pass None; B02 player-only counts still (0,0,0) passing). Revert: git revert 0e2f924. Tmpdirs: /var/tmp/mcode-818 (worktree+target), /var/tmp/mcode-818-tmpdir (TMPDIR, alsa-shim, recents-smoke.json, window-smoke.log, clippy-*.txt). Nothing written under /tmp by hand (test scratch follows TMPDIR).
+
+---
+
+created: 2027-01-01T22:23:32Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: colocar/ajustar entidad probado en dispatch (una transacción, deshacer/rehacer); la auditoría R07 reproduce en ventana recuperación contradictoria (inspector −238,2/−115,7 frente a dibujo inicial) y solape de acción bajo cursor. Aceptación funcional (paridad.csv, E1-02): UI-S07 FALLO; UI-C10, UI-C11, UI-S01, UI-S02, UI-S03, UI-S04, UI-S08, UI-S10, UI-S11 PARCIAL; UI-C09, UI-C12, UI-S05, UI-S06 NO_EJECUTADO; UI-S09 PASS (solo esa fila). AC6 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-818", "obligations": [{"id": "UI-C09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S11", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

@@ -15,9 +15,30 @@
 //
 // Usage:
 //   node scripts/backlog-close.mjs TASK-XXX [--dry-run] [--evidence "<text>"]
+//     [--assessment <json>]
 //     --dry-run   verify receipts and print the exact CLI command, mutate nothing
 //     --evidence  extra text appended to the receipt evidence line
+//     --assessment  delivery-assessment JSON (see below)
+//
+// Delivery-assessment guard (R07-B1, contract agent-skills a6136fc):
+// the producer (delegation_contract.assess_acceptance/project_acceptance)
+// emits JSON, so the assessment is consumed from --assessment <json>,
+// never scraped from prose (no word regex anywhere below). A task ficha
+// may additionally DECLARE applicable obligations in one structured
+// fenced block (```delivery-obligations ... ```, JSON): that block is
+// only the applicability trigger; verdicts always come from the
+// assessment rows. Semantics mirror a6136fc: FAIL/BLOCKED propagate,
+// globalVerdict NOT_VERIFIED/NOT_RUN/PARTIAL map to NOT_RUN (blocking
+// when any mandatory obligation applies; PASS never compensates),
+// PASS on the wrong surface is insufficient (downgraded to NOT_RUN),
+// evidenceRefs are required for every row except NOT_RUN. This tool
+// does not recompute producer digests and grants no authority (same
+// stance as board_crud.delivery_guard); it adds no CI gate — it only
+// refuses this local close. Tasks without a declaration block and
+// without --assessment keep the receipts-only behavior.
 import { spawnSync } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { receiptFileProblems } from "../tools/pipeline-receipts/receipt-contract.mjs";
 
@@ -42,7 +63,7 @@ const GATES = [
 
 function usage() {
   console.error(
-    "Usage: node scripts/backlog-close.mjs TASK-XXX [--dry-run] [--evidence \"<text>\"]",
+    'Usage: node scripts/backlog-close.mjs TASK-XXX [--dry-run] [--evidence "<text>"] [--assessment <json>]',
   );
 }
 
@@ -109,6 +130,205 @@ function checkGate(gate, head, treeKey) {
   });
 }
 
+const ROW_STATUSES = new Set(["PASS", "FAIL", "BLOCKED", "NOT_RUN"]);
+const GLOBAL_VERDICTS = new Set([
+  "PASS", "PASS_VERIFIED", "FAIL", "BLOCKED", "NOT_VERIFIED", "NOT_RUN", "PARTIAL",
+]);
+
+// Locate the task ficha under backlog/tasks/ (cwd-relative, like the
+// receipts). Absent dir/file means "no declaration" (legacy and
+// fixture repos keep receipts-only behavior); a PRESENT but malformed
+// declaration block fails closed via returned problems.
+export function declaredObligations(taskId) {
+  const problems = [];
+  const dir = join("backlog", "tasks");
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return { declared: null, problems };
+  }
+  const prefix = `task-${taskId.slice(5)} - `;
+  const file = names.find((n) => n.startsWith(prefix) && n.endsWith(".md"));
+  if (!file) return { declared: null, problems };
+  let text;
+  try {
+    text = readFileSync(join(dir, file), "utf8");
+  } catch (e) {
+    problems.push(`cannot read task file ${file}: ${e.message}`);
+    return { declared: null, problems };
+  }
+  const blocks = [];
+  let current = null;
+  for (const line of text.split("\n")) {
+    if (current === null && line.trim() === "```delivery-obligations") current = [];
+    else if (current !== null && line.trim() === "```") { blocks.push(current.join("\n")); current = null; }
+    else if (current !== null) current.push(line);
+  }
+  if (current !== null) problems.push(`unterminated delivery-obligations block in ${file}`);
+  if (blocks.length === 0) return { declared: null, problems };
+  if (blocks.length > 1) {
+    problems.push(`multiple delivery-obligations blocks in ${file}; exactly one allowed`);
+    return { declared: null, problems };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(blocks[0]);
+  } catch (e) {
+    problems.push(`delivery-obligations block in ${file} is not valid JSON: ${e.message}`);
+    return { declared: null, problems };
+  }
+  if (!parsed || typeof parsed !== "object" || parsed.schemaVersion !== 1 || !Array.isArray(parsed.obligations)) {
+    problems.push(`delivery-obligations block in ${file} must be {schemaVersion:1, obligations:[...]}`);
+    return { declared: null, problems };
+  }
+  if (parsed.taskId !== undefined && parsed.taskId !== taskId) {
+    problems.push(`delivery-obligations taskId ${String(parsed.taskId)} != ${taskId}`);
+    return { declared: null, problems };
+  }
+  const declared = new Map();
+  for (const row of parsed.obligations) {
+    if (!row || typeof row.id !== "string" || !row.id.trim()) {
+      problems.push("delivery-obligations row without string id");
+      continue;
+    }
+    if (declared.has(row.id)) problems.push(`duplicate declared obligation ${row.id}`);
+    declared.set(row.id, {
+      mandatory: row.mandatory === undefined ? true : row.mandatory === true,
+      requiredSurface: typeof row.requiredSurface === "string" && row.requiredSurface.trim() ? row.requiredSurface.trim() : undefined,
+    });
+  }
+  return { declared, problems };
+}
+
+function rowProblems(label, row) {
+  const problems = [];
+  if (!ROW_STATUSES.has(row.status)) {
+    problems.push(`${label}: invalid status ${JSON.stringify(row.status)}`);
+    return problems;
+  }
+  if (row.status !== "NOT_RUN" && (!Array.isArray(row.evidenceRefs) || row.evidenceRefs.length === 0)) {
+    problems.push(`${label}: ${row.status} without evidenceRefs (required except NOT_RUN)`);
+  }
+  return problems;
+}
+
+// Effective status of a PASS row under a required surface (a6136fc):
+// wrong or missing surface downgrades PASS to NOT_RUN (insufficient).
+function effectiveStatus(row, requiredSurface) {
+  if (row.status === "PASS" && requiredSurface && row.surface !== requiredSurface) {
+    return { status: "NOT_RUN", wrongSurface: true };
+  }
+  return { status: row.status, wrongSurface: false };
+}
+
+export function evaluateAssessment(taskId, declared, assessment, parseError = null) {
+  const problems = [];
+  const declaredMandatory = declared ? [...declared.values()].filter((o) => o.mandatory).length : 0;
+  if (parseError) return [`cannot load --assessment: ${parseError}`];
+  if (assessment === null || assessment === undefined) {
+    if (declaredMandatory > 0) {
+      problems.push(
+        `sin assessment: la ficha declara ${declaredMandatory} obligacion(es) obligatoria(s); pasa --assessment <delivery-assessment.json>`,
+      );
+    }
+    return problems;
+  }
+  if (typeof assessment !== "object" || Array.isArray(assessment)) {
+    return ["assessment is not a JSON object"];
+  }
+  if (assessment.kind !== undefined && assessment.kind !== "delivery-assessment") {
+    problems.push(`assessment kind ${JSON.stringify(assessment.kind)} != "delivery-assessment"`);
+  }
+  if (assessment.schemaVersion !== undefined && assessment.schemaVersion !== 1) {
+    problems.push(`assessment schemaVersion ${JSON.stringify(assessment.schemaVersion)} != 1`);
+  }
+  if (assessment.taskId !== undefined && assessment.taskId !== taskId) {
+    problems.push(`assessment taskId ${String(assessment.taskId)} != ${taskId}`);
+  }
+  if (assessment.status === "FAIL" || assessment.status === "BLOCKED") {
+    problems.push(`assessment status ${assessment.status} (contract priority)`);
+  }
+  const rows = new Map();
+  if (assessment.obligations !== undefined && !Array.isArray(assessment.obligations)) {
+    problems.push("assessment obligations must be an array");
+  }
+  for (const row of assessment.obligations ?? []) {
+    if (!row || typeof row.id !== "string" || !row.id.trim()) {
+      problems.push("assessment obligation row without string id");
+      continue;
+    }
+    if (rows.has(row.id)) problems.push(`duplicate assessment obligation ${row.id}`);
+    rows.set(row.id, row);
+    problems.push(...rowProblems(`obligation ${row.id}`, row));
+  }
+  if (assessment.targetEvidence !== undefined) {
+    const t = assessment.targetEvidence;
+    if (!t || typeof t !== "object") problems.push("targetEvidence must be an object");
+    else problems.push(...rowProblems("targetEvidence", t));
+    if (t && (t.status === "FAIL" || t.status === "BLOCKED")) {
+      problems.push(`targetEvidence ${t.status} (contract priority)`);
+    }
+  }
+  const anyMandatory =
+    declaredMandatory > 0 || [...rows.values()].some((r) => r.mandatory === true);
+  if (assessment.globalVerdict !== undefined) {
+    const v = assessment.globalVerdict;
+    if (!GLOBAL_VERDICTS.has(v)) problems.push(`invalid globalVerdict ${JSON.stringify(v)}`);
+    else if (v === "FAIL" || v === "BLOCKED") problems.push(`globalVerdict ${v} (contract priority)`);
+    else if ((v === "NOT_VERIFIED" || v === "NOT_RUN" || v === "PARTIAL") && anyMandatory) {
+      problems.push(`globalVerdict ${v} maps to NOT_RUN with mandatory obligations applicable`);
+    }
+  }
+  if (declared) {
+    for (const [id, decl] of declared) {
+      const row = rows.get(id);
+      const mandatory = decl.mandatory || (row?.mandatory === true);
+      const requiredSurface = decl.requiredSurface ?? row?.requiredSurface;
+      if (mandatory) {
+        if (!row) {
+          problems.push(`obligación obligatoria ${id} sin fila en assessment (sin PASS)`);
+        } else if (ROW_STATUSES.has(row.status)) {
+          const eff = effectiveStatus(row, requiredSurface);
+          if (eff.status !== "PASS") {
+            problems.push(
+              eff.wrongSurface
+                ? `obligación obligatoria ${id}: PASS en superficie ${JSON.stringify(row.surface)} != exigida ${JSON.stringify(requiredSurface)} (insuficiente)`
+                : `obligación obligatoria ${id} en ${eff.status} (exigida PASS${requiredSurface ? ` en superficie ${requiredSurface}` : ""})`,
+            );
+          }
+        }
+      } else if (row && (row.status === "FAIL" || row.status === "BLOCKED")) {
+        problems.push(`obligation ${id} (opcional) en ${row.status} (FAIL/BLOCKED conservan prioridad)`);
+      }
+    }
+  } else {
+    for (const [id, row] of rows) {
+      if (row.mandatory !== true) {
+        if (row.status === "FAIL" || row.status === "BLOCKED") {
+          problems.push(`obligation ${id} (opcional) en ${row.status} (FAIL/BLOCKED conservan prioridad)`);
+        }
+        continue;
+      }
+      if (!ROW_STATUSES.has(row.status)) continue;
+      const eff = effectiveStatus(row, row.requiredSurface);
+      if (eff.status !== "PASS") {
+        problems.push(
+          eff.wrongSurface
+            ? `obligación obligatoria ${id}: PASS en superficie ${JSON.stringify(row.surface)} != exigida ${JSON.stringify(row.requiredSurface)} (insuficiente)`
+            : `obligación obligatoria ${id} en ${eff.status} (exigida PASS${row.requiredSurface ? ` en superficie ${row.requiredSurface}` : ""})`,
+        );
+      }
+    }
+  }
+  for (const [id, row] of rows) {
+    if (declared && !declared.has(id) && row.mandatory === true) {
+      problems.push(`obligación no declarada en ficha marcada obligatoria: ${id}`);
+    }
+  }
+  return problems;
+}
+
 export function planClose(taskId, head, treeKey, evidenceExtra = "") {
   const date = new Date().toISOString().slice(0, 10);
   let line =
@@ -126,9 +346,18 @@ function main(argv) {
   let taskId = null;
   let dryRun = false;
   let evidence = "";
+  let assessmentPath = null;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--dry-run") dryRun = true;
+    else if (a === "--assessment") {
+      if (i + 1 >= args.length) {
+        console.error("ERROR: --assessment needs a value");
+        usage();
+        return 2;
+      }
+      assessmentPath = args[++i];
+    }
     else if (a === "--evidence") {
       if (i + 1 >= args.length) {
         console.error("ERROR: --evidence needs a value");
@@ -162,6 +391,36 @@ function main(argv) {
   console.log(`HEAD ${head} tree ${treeKey}`);
 
   const failures = [];
+  // R07-B1: delivery-assessment guard (structured JSON only). Runs
+  // alongside the receipt gates; either failure refuses the close.
+  const { declared, problems: declaredProblems } = declaredObligations(taskId);
+  let assessment = null;
+  let assessmentError = null;
+  let assessmentNote = "";
+  if (assessmentPath) {
+    try {
+      assessment = JSON.parse(readFileSync(assessmentPath, "utf8"));
+      assessmentNote = ` Assessment OK via --assessment ${basename(assessmentPath)}.`;
+    } catch (e) {
+      assessmentError = `${assessmentPath}: ${e.message}`;
+    }
+  }
+  const assessmentProblems = [
+    ...declaredProblems,
+    ...evaluateAssessment(taskId, declared, assessment, assessmentError),
+  ];
+  if (assessmentProblems.length === 0) {
+    console.log(
+      declared
+        ? `ASSESSMENT OK ${taskId}: ${declared.size} declared obligation(s), mandatory set satisfied${assessmentPath ? "" : " (no applicable mandatory obligations)"}`
+        : `ASSESSMENT OK ${taskId}: no declared obligations in ficha${assessmentPath ? "" : " and no --assessment given"}`,
+    );
+  } else {
+    for (const p of assessmentProblems) {
+      console.error(`ASSESSMENT BLOCKED ${taskId}: ${p}`);
+      failures.push(`assessment "${taskId}": ${p}`);
+    }
+  }
   for (const gate of GATES) {
     const problems = checkGate(gate, head, treeKey);
     if (problems.length === 0) {
@@ -178,7 +437,7 @@ function main(argv) {
     return 1;
   }
 
-  const { line, argv: editArgv } = planClose(taskId, head, treeKey, evidence);
+  const { line, argv: editArgv } = planClose(taskId, head, treeKey, evidence + (assessmentPath ? assessmentNote : ""));
   console.log(`EVIDENCE ${line}`);
   if (dryRun) {
     console.log(`DRY-RUN would run: backlog ${editArgv.join(" ")}`);

@@ -1,11 +1,11 @@
 ---
 id: TASK-812
 title: Studio B02 | Componer el juego con Studio opcional
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:00Z'
-updated_date: '2027-01-01T01:04:21Z'
+updated_date: '2027-01-01T22:23:29Z'
 labels:
   - studio-nativo
   - studio-b02
@@ -76,6 +76,18 @@ Evidence by ID INT-B02 (only active B02 matrix row):
 - AC5: INT-B02 is mapped above; its live-keyboard portion is NOT_RUN, so the criterion stays open.
 
 Runs (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-812-tmpdir): cargo test -p editor-bevy --bin play-window = 59 passed (55 B01 baseline + 4 new b02 tests in the studio.rs test module), 0 failed. Focal clippy on the bin: 0 warnings in the three touched files. rustfmt clean on studio.rs and studio_ui.rs; play-window.rs keeps preexisting fmt diffs only in untouched regions. Revert with git revert fc350cc; player-only behavior is unchanged by construction.
+
+---
+
+created: 2027-01-01T22:23:29Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: dispatch/headless previo válido en su superficie (b02_* PASS, mismo World, trazas con/sin plugin); no acredita ventana. Aceptación funcional: sin filas en paridad.csv; persisten abiertos AC4/AC5 en la propia ficha (inyección viva de teclado Wayland NOT_RUN). Certificación: pendiente en ventana real; dimensión exigible solo donde depende de ventana: teclado (y estado de foco/control activo). No se exige evidencia de ventana para lo ya probado sin ella.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-812", "obligations": [{"id": "INT-B02-live", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

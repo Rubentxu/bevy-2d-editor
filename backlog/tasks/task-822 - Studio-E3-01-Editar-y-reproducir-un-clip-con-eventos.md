@@ -1,11 +1,11 @@
 ---
 id: TASK-822
 title: Studio E3-01 | Editar y reproducir un clip con eventos
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:29Z'
-updated_date: '2027-01-01T11:17:35Z'
+updated_date: '2027-01-01T22:23:36Z'
 labels:
   - studio-nativo
   - studio-e3-01
@@ -65,6 +65,18 @@ created: 2027-01-01T07:37:53Z
 ---
 
 Evidence mcode-822 base dc238f9, claim 1345caf, feat 7093230 (branch mcode/task-822, no push). PASS headless: editor-model --lib animation_clip 42/42 (11 new: 36->42 ticks 9-tick first frame, indices, legacy uniform exact, mismatch rejected, diagnostics) and full --lib 861 pass/1 ignored; editor-application frame_edits 1/1 + logic_animation 4/4 + logic_animation_cli 5/5 + lenses 4/4; editor-bevy preview_animation 4/4, code_export 28/28 (variable durations export verbatim), anim_clip_lane_guards 5/5, player_presentation 16 pass/1 ignored; frontend tsc 0 errors in touched files (1 pre-existing missing-wasm error) + prettier clean. Matrix PASS (domain/service level): INT-E3-01 edits/undo/save-reopen, UI-A05 A07 A08 A09 A14 data, REF-ASE-10, REF-OT-01, REF-OT-03, REF-SPI-01, REF-SPI-02, REF-DB-01, REF-SY-01 transport seek-silent. NOT_RUN: live native Bevy window rows UI-A01 A02 A03 A04 A06 A10 A11 A12 A13 A15 A16 and DoD3 keyboard/mouse/focus/scaling (no injectable window in this environment); browser live execution beyond tsc; REF-ASE-09/REF-TH-03 onion viewer wiring (sprite.rs E2 terrain, untouched); AC6 stays OPEN per ficha rule. Risks: sprite.rs from_animation_clip still uniform-only (E2 owner must consume frame_durations_ms); E2-02 AnimationClip literals need the new field. Revert: git revert 7093230 (no migration, legacy JSON shape preserved). Verifier to contrast on candidate.
+
+---
+
+created: 2027-01-01T22:23:36Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: clip/eventos probados como servicio y en arnés; sin pestaña Animación en ventana. Aceptación funcional (paridad.csv): UI-A01..UI-A16 BLOQUEADO (16); AC6 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-822", "obligations": [{"id": "UI-A01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A15", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A16", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-815
 title: Studio B05 | Rastrear usos y regenerar recursos sin cambiar su identidad
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
-updated_date: '2027-01-01T03:45:05Z'
+updated_date: '2027-01-01T22:23:31Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -53,6 +53,22 @@ Claim 815: implementador mcode-goal en worktree /var/tmp/mcode-815 rama mcode/ta
 
 Evidencia B05 por AC/fila (candidato mcode/task-815, base origin/main 34ef0c9): AC1 PASS dominio - b05_ac1_rename_preserves_id_and_two_scene_references_on_reopen (ID id_png_1 y version 3 intactos, 2 usos reescritos, sidecar movido con source_uri imports/player.png intacto, reapertura ser/de 2 usos hero) + reimport tras rename conserva resource_ref textures/hero.png y stale solo frame:0. AC2 PASS - plan enumera 2 usos, cancelar (drop) no toca catalogo/store, execute con usos rehusa UsesRemain, execute sin usos desregistra; undo_reimport restaura sidecar byte-identico y devuelve stale [frame:0]. AC3 PASS control negativo - ilegible (ParseError nombra imports/player.png, 0 queued, sidecar intacto), ausente (Store), concurrente (ConcurrentRevision nombra textures/player.png, last-valid intacto). AC4 PASS - insert-at-beginning remapea por contenido unico (frame-0->frame-1, frame-1->frame-2, Added frame-0, plan 3 ids); dos dibujos identicos -> AmbiguousCorrespondence hash-same old[frame-0,frame-1] new[frame-1,frame-2], estado y plan intactos. AC5/UI-S12 PARTIAL honesto: dominio open_source_from_use PASS (player -270,-116 recuperado, canonical_bytes intacto); tramo GUI en ventana Wayland viva y wiring studio.rs (fuera de reserva B05: reimport/changeset) NOT_RUN - no inyectable desde sandbox; criterio queda abierto por esa fila. Tests: b05 9/9, reimport 19/19, scene_asset_catalog 5/5, changeset_service 12/12 (bld rust, TMPDIR=/var/tmp/mcode-815-tmpdir). PipelineK no ejecutado (diferido al integrador). Riesgo integracion B04: ninguno en loader/game_plan (no tocados); catalog rename es aditivo.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T22:23:31Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: servicio de recursos/identidad probado sin ventana; no acredita el recorrido GUI. Aceptación funcional (paridad.csv): UI-S12 BLOQUEADO (abrir Sprite/Atlas desde inspector de Stanley sin rutas de pestaña); AC5 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, estado, persistencia (referencias al reabrir).
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-815", "obligations": [{"id": "UI-S12", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

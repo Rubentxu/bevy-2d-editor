@@ -1,11 +1,11 @@
 ---
 id: TASK-824
 title: Studio E4-01 | Editar la pose del guardián mediante RigService
-status: Done
+status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
-updated_date: '2027-01-01T14:00:53Z'
+updated_date: '2027-01-01T22:23:39Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -82,6 +82,18 @@ Comandos (worktree, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-824-tmpd
 - cargo check editor-model+editor-application ok; check -p editor-bevy --lib --target wasm32-unknown-unknown ok; clippy en ficheros tocados sin avisos nuevos (4 preexistentes fuera de mis lineas); rustfmt en ficheros tocados ok (fmt global --all ya tenia 174 ficheros divergentes en main, no tocados aqui); tsc frontend: unico error modulo wasm generado ausente en worktree limpio (preexistente), prettier engine-bridge.ts ok.
 
 Reversion: git revert 8276c90 bb8ec55 sobre mcode/task-824 (o descartar la rama; sin push). Union pendiente: TASK-822 (clip Correr/formato clips) y superficie nativa TASK-819 (mcode-819) consumiendo SetBoneScale/SetBoneRest/IK por efector. tmpdirs creados: /var/tmp/mcode-824-tmpdir (evidencia/shim no; shim alsa dentro de target/), worktree /var/tmp/mcode-824. Nada borrado.
+
+---
+
+created: 2027-01-01T22:23:39Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: RigService probado fuera de ventana; sin pestaña Rigging en ventana de producto. Aceptación funcional (paridad.csv): UI-R01..UI-R15 BLOQUEADO (15); AC6 abierto por su regla. Certificación: pendiente en ventana real; dimensiones de ventana: visible, teclado, estado, efecto, persistencia.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-824", "obligations": [{"id": "UI-R01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R15", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->

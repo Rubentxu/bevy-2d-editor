@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
-updated_date: '2027-01-01T23:05:27Z'
+updated_date: '2027-01-01T23:22:10Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -70,6 +70,18 @@ created: 2027-01-01T00:00:50Z
 ---
 
 Evidence B03 (branch mcode/task-813, commits a6b0945 claim, bb81b60 feat, 4ae50af tests; base bb792a3). Implementation: Studio drops private position stack; moves/gesture-confirm apply one PendingChangeSet (translation.x/y) via shared SceneService::change_sets() (ChangeSetService/TransactionKernel, ProcessorApply) over typed projection; envelope json kept full-fidelity (extensions incl. component-level keys) synced on translation only; save stays write_checked (readonly guard + baseline CAS) with shared content_revision identity and revision_conflict error naming expected/actual; Undo/Redo dispatch on shared history; gesture Begin/DragTo/Confirm/Cancel with Escape(Quit) cancel-first; Reload same-scene preserves shared service. Tests (cargo test -p editor-bevy --bin play-window: 59 passed): drag_is_one_shared_transaction_sdk_undo_redo_studio_reflects (AC1/AC4 rehearsal byte-identical/UI-C13 scene/C14 redo-invalidate), gesture_cancel_restores_without_revision_history_or_bytes (AC2/UI-C15), stale_writer_conflict_leaves_file_and_derived_untouched (AC3 both surfaces typed), two_independent_resources_keep_their_changes (AC2). Clippy: no warnings in studio.rs/studio_ui.rs. NOT_RUN: live Wayland keyboard/pointer (dispatch-level PASS; ydotool present but injecting would commandeer the operator live session) — UI-C13 paint-stroke half has no native painting yet, UI-C14/C15 visual states unverified live. Risks: studio_ui.rs touched (Redo button/keys/drag/dim) vs parallel B02; save intentionally not SceneService::save (canonical typed bytes drop component-level extension keys) — supervisor decision if literal replacement wanted. Revert: git revert bb81b60 4ae50af (a6b0945 claim only). Tmpdirs: /var/tmp/mcode-813-tmpdir (BUILD TMPDIR, test scratch), worktree /var/tmp/mcode-813.
+
+---
+
+created: 2027-01-01T22:23:30Z
+
+---
+
+Reapertura R07 (1 ene 2027, candidato mcode/r07-reopen sobre 3a99883, sin push ni cierre). Veredicto de falsificación: el cierre previo no es autenticable sin evidencia de ejecución original; nunca «descartada» — la evidencia dispatch/headless/tests conservada sigue valiendo en su propia superficie y no se reescribe historial alguno.
+Integración técnica: historial compartido SDK/servicio probado en dispatch; no acredita la ventana. Aceptación funcional (paridad.csv): UI-C13 BLOQUEADO, UI-C14 PASS, UI-C15 FALLO (cancelar arrastre sin soltar no restaura limpio); AC1/AC2/AC4/AC5 quedan abiertos por esas filas. Certificación: pendiente en ventana real (cabecera/lienzo); dimensiones de ventana: teclado, estado, efecto.
+```delivery-obligations
+{"schemaVersion": 1, "taskId": "TASK-813", "obligations": [{"id": "UI-C13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C15", "mandatory": true, "requiredSurface": "native-studio"}]}
+```
 
 ---
 <!-- COMMENTS:END -->
