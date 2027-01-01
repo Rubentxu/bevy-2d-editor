@@ -1032,11 +1032,23 @@ test.describe("TASK-763 full-window Sprite Studio", () => {
     await page.mouse.move(c55.x, c55.y);
     await page.mouse.down();
     await page.mouse.move(c65.x, c65.y);
+    // TASK-820 buffered stroke: mid-stroke the Rust preview shows
+    // the dab on the canvas while the persisted document is still
+    // untouched; confirming happens once, on release.
     await expect
-      .poll(async () => pixelAt(await readSpriteDoc(page), 0, 0, 6, 5), {
-        timeout: 30_000,
-      })
-      .toEqual([0, 255, 255, 255]);
+      .poll(() =>
+        page.evaluate(() => {
+          const el = document.querySelector(
+            '[data-testid="sprite-cell-6-5"]',
+          );
+          return el?.style.background ?? "";
+        }),
+      )
+      .toContain("0, 255, 255");
+    expect(
+      pixelAt(await readSpriteDoc(page), 0, 0, 6, 5),
+      "buffered dab is not committed mid-stroke",
+    ).toEqual([0, 0, 0, 0]);
     await expect
       .poll(() =>
         page.evaluate(() => {
@@ -1067,6 +1079,10 @@ test.describe("TASK-763 full-window Sprite Studio", () => {
       "after pointer capture loss the stroke is ended: moving over (2,5) paints nothing",
     ).toEqual([0, 0, 0, 0]);
     await page.mouse.up();
+    expect(
+      pixelAt(await readSpriteDoc(page), 0, 0, 6, 5),
+      "capture loss cancelled the whole buffered stroke",
+    ).toEqual([0, 0, 0, 0]);
     await expect(page.locator('[data-testid="sprite-status"]')).toHaveCount(0);
 
     // Layer change retargets painting: layer 0 and layer 1 stay independent.
