@@ -264,6 +264,26 @@
       "gate": "manual"
     },
     {
+      "file": "crates/editor-bevy/src/bin/play-window/studio.rs",
+      "test": "r07_recover_draft_syncs_live_transform",
+      "owner": "R07-B4",
+      "reason": "R07-B4 red characterization (parity-07 LEEME incidence 2): recover_draft leaves the live ECS Transform at the saved position while the document shows the recovered draft (inspector != drawing); run explicitly with --ignored to reproduce the failure until recover syncs ECS",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --bin play-window --locked -- --ignored r07_recover_draft_syncs_live_transform",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
+      "file": "crates/editor-bevy/src/bin/play-window/studio.rs",
+      "test": "r07_cancel_gesture_leaves_no_preview_draft",
+      "owner": "R07-B4",
+      "reason": "R07-B4 red characterization (parity-07 LEEME incidences 2-3): cancel_gesture leaves the cancelled preview in the draft file, so reopening can resurrect a discarded change; run explicitly with --ignored to reproduce the failure until cancel clears/rewrites the draft",
+      "level": "L2",
+      "via": "bld rust cargo test -p editor-bevy --bin play-window --locked -- --ignored r07_cancel_gesture_leaves_no_preview_draft",
+      "provider": "none",
+      "gate": "manual"
+    },
+    {
       "file": "crates/editor-bevy/src/source_files.rs",
       "test": "invalidate_source_cache_clears_only_target",
       "owner": "quality",
