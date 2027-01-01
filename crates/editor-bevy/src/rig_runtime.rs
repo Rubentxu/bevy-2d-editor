@@ -426,6 +426,9 @@ fn preflight_resolved(
 /// back to deforming here when no retained result was supplied.
 /// Mirrors `skinning::spawn_skinned_mesh`'s spawn tail exactly;
 /// the `Assets<Mesh>` presence check still precedes the spawn.
+/// The caller parents the entity under the rig root (TASK-825):
+/// standalone `spawn_skinned_mesh` callers keep its identity-
+/// transform contract, studio spawns ride the root transform.
 fn spawn_skinned_from_deformed(
     world: &mut World,
     mesh: &SkinnedMesh,
@@ -512,7 +515,18 @@ fn spawn_one_instance(
         Some(mesh) => {
             match spawn_skinned_from_deformed(world, mesh, &def.skeleton, &inst.pose, deformed_mesh)
             {
-                Ok(entity) => Some(entity),
+                Ok(entity) => {
+                    // TASK-825 (E4-02): parent the skinned entity
+                    // under the rig root. Deformed vertices are
+                    // rig-local, so the root transform (instance
+                    // placement / body motion) must carry them
+                    // exactly as it carries bones and slots;
+                    // unparented, a staggered or walking root left
+                    // the skin behind at the origin while the
+                    // hierarchy still looked correct.
+                    world.entity_mut(rig.root).add_child(entity);
+                    Some(entity)
+                }
                 Err(error) => {
                     for entity in slots.slots.values() {
                         world.despawn(*entity);
