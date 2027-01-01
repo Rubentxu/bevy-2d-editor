@@ -1,11 +1,11 @@
 ---
 id: TASK-831
 title: Studio D04 | Repetir el recorrido de autoría y juego en un equipo limpio
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:37Z'
-updated_date: '2027-01-01T19:24:51Z'
+updated_date: '2027-01-01T20:03:30Z'
 labels:
   - studio-nativo
   - studio-d04
@@ -68,3 +68,9 @@ Evidencia D04 por AC (candidato mcode/task-831, base origin/main d7dea85; claim 
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 2d9732aca274 tree d07f99f01425; closed via scripts/backlog-close.mjs 2027-01-01. D04 harness re-run 74 PASS/0 FAIL/9 NOT_RUN GLOBAL NOT_VERIFIED (9 live legs NOT_RUN by design; AC1/AC2/AC3/AC6 remain open, NOT_RUN never counted PASS); regressions A02 7/7, D01 4/4, game_build lib 37/37 (d02 6/6), play-window e10 20/20, shell package 6/6, supply 81 PASS/1 NOT_RUN; H1 declared unpatched: generic rewrite shortens f64 repr on 100/1534 floats, f32-bit-identical (max 5.684e-14), bytes return only on byte-restore; OpenSandbox lane REAL 16/16 PASS in contracts (no NOT_RUN entry); own shellcheck debt SC2086/SC2015 fixed in b78f6af/2d9732a.
+<!-- SECTION:FINAL_SUMMARY:END -->
