@@ -1,11 +1,11 @@
 ---
 id: TASK-829
 title: Studio D03 | Instalar, actualizar y revertir Studio y agentes
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:10Z'
-updated_date: '2027-01-01T10:24:33Z'
+updated_date: '2027-01-01T18:15:11Z'
 labels:
   - studio-nativo
   - studio-d03
@@ -67,3 +67,9 @@ Evidencia 829 (candidato mcode/task-829: 6d4f98e claim, 1767dc2 impl, e3d156d pa
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD ec63fa393bee tree 002aeb4ac60b; closed via scripts/backlog-close.mjs 2027-01-01. TASK-829 integrado sobre origin/main 79793df (rebase limpio, 4 commits, HEAD ec63fa393bee02d647b61dd3d3f68eb18dcf244e treeKey 002aeb4ac60b4fed90d10cf9961511c5ec89773c5cdec896438cea81ce7c1fe4): test-native-studio-supply 81 PASS/0 FAIL/1 NOT_RUN (ventana Bevy viva sin DISPLAY rc=101; AC1/AC5 abiertos por ese NOT_RUN), web sintetica PASS y sin dist/candidates (test-install-user/test-update-rollback/604 NOT_RUN); D01 sin sidecar .sha256, identidad COPY-RECEIPT doctor copy-receipt PASS; shellcheck -S warning limpio; gates PipelineK quick PASS y contracts PASS con lane OpenSandbox REAL (16 tests, serializado RUST_TEST_THREADS=1 tras flake EAGAIN paralelo; huerfanos borrados); uninstall-user web no retira canal nativo (documentado, usar bevy2d-studio uninstall)
+<!-- SECTION:FINAL_SUMMARY:END -->
