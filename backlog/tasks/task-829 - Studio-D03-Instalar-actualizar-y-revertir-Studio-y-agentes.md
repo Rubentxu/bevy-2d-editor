@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:10Z'
-updated_date: '2027-01-01T10:18:56Z'
+updated_date: '2027-01-01T10:24:33Z'
 labels:
   - studio-nativo
   - studio-d03
@@ -56,6 +56,14 @@ created: 2027-01-01T10:18:56Z
 ---
 
 Claim 829: implementador mcode-goal en worktree /var/tmp/mcode-829 rama mcode/task-829 base origin/main 0877070 (B01-B06+E1-01..03+E2-01 integrados; D01/D02/A01 en espera en sus worktrees, solo consumo). Reserva D03: scripts/install-user.sh (canal nativo separado de la web: install/doctor/rollback/uninstall con recibos y hashes), tests shell de suministro y evidencia INT-D03; sin tocar package-native-studio.sh de D01 salvo consumo, ni launcher salvo reporte, ni studio.rs/loader/fabrica D02. Builds con bld, CARGO_TARGET_DIR=/var/tmp/mcode-829/target, TMPDIR=/var/tmp/mcode-829-tmpdir. Sin push/merge/cierre.
+
+---
+
+created: 2027-01-01T10:24:33Z
+
+---
+
+Evidencia 829 (candidato mcode/task-829: 6d4f98e claim, 1767dc2 impl, e3d156d paridad): bateria scripts/test-native-studio-supply.sh 81 PASS / 0 FAIL / 1 NOT_RUN en perfiles env -i sin Node/Cargo. AC2/AC3/AC4 PASS (editar copia fuera del payload conservada en update/rollback/uninstall; sidecar, COPY-RECEIPT y symlink rechazados con la anterior viva; paquete real de package-native-studio.sh instalado en segundo perfil limpio con doctor PASS). AC1 PASS salvo ventana Bevy viva NOT_RUN (sin DISPLAY/Wayland inyectable, rc=101): jugador real --help y ejemplo LUMI headless RESULT win ticks=37 desde cwd=/, scene-cli list/create y sdk-server NDJSON sin GUI, MCP solo tras spawn (initialize/ping) y ausente antes/despues. AC5: evidencia INT-D03 en docs/studio-consolidacion/paridad/D03.md; AC1/AC5 quedan abiertos por la fila NOT_RUN. Regresion web sintetica PASS (install/doctor-gate/hash-roto/uninstall); test-install-user/test-update-rollback/604 NOT_RUN sin candidato real en dist/. Sin push/merge/cierre; gates PipelineK para el supervisor.
 
 ---
 <!-- COMMENTS:END -->
