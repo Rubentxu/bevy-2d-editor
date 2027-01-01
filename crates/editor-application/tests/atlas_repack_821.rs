@@ -218,6 +218,7 @@ fn base_doc() -> SceneDocument {
             name: "paso".to_string(),
             elapsed_ms: 0,
         }],
+        frame_durations_ms: Vec::new(),
     }]);
     doc
 }
@@ -905,6 +906,7 @@ fn ref_tp07_two_pages_reported_and_clips_follow_their_page() {
         frame_duration_ms: 50,
         loop_: true,
         markers: vec![],
+        frame_durations_ms: Vec::new(),
     }]);
 
     // Preview against the roomy capacity: the page change is

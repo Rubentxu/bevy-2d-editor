@@ -212,6 +212,7 @@ fn clip_specs() -> Vec<AnimationClip> {
         frame_duration_ms: 120,
         loop_: true,
         markers: Vec::new(),
+        frame_durations_ms: Vec::new(),
     };
     vec![
         cell("reposo", 0),
