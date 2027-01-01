@@ -72,6 +72,10 @@ pub(super) fn setup(mut commands: Commands) {
             button("Redo", Action::Redo),
             button("Reload", Action::Reload),
             button("Build   F9", Action::Build),
+            button("Recent", Action::OpenMostRecent),
+            button("Recover draft", Action::RecoverDraft),
+            button("Discard draft", Action::DiscardDraft),
+            button("Help   F1", Action::ToggleHelp),
             button("Prev", Action::Scene(-1)),
             button("Next", Action::Scene(1)),
             (Label::Scene, text("", 15., INK)),
@@ -121,9 +125,10 @@ pub(super) fn outline(
     if *mode != PlayMode::Edit {
         return;
     }
-    let Some((_, tf, sprite, anchor)) = sprites
-        .iter()
-        .find(|(id, _, _, _)| state.entity()["id"] == id.0)
+    let Some(selected) = state.selected_entity() else {
+        return;
+    };
+    let Some((_, tf, sprite, anchor)) = sprites.iter().find(|(id, _, _, _)| selected["id"] == id.0)
     else {
         return;
     };
@@ -179,13 +184,19 @@ pub(super) fn input(
     let key = |k| keys.just_pressed(k);
     let click = mouse.just_pressed(MouseButton::Left);
     // History availability (UI-C14): empty directions render dimmed.
+    // TASK-817: draft recovery and recents dim the same way
+    // when there is nothing to recover/open.
     let (can_undo, can_redo) = (s.can_undo(), s.can_redo());
+    let (has_draft, has_recents) = (s.pending_draft.is_some(), !s.recents.is_empty());
+    let help_open = s.help;
     let mut clicked = None;
     for (tool, hover, mut color) in &mut tools {
         let tint = if hover.0 {
             Color::srgb(0.18, 0.42, 0.55)
         } else if (matches!(tool.0, Action::Undo) && !can_undo)
             || (matches!(tool.0, Action::Redo) && !can_redo)
+            || (matches!(tool.0, Action::RecoverDraft | Action::DiscardDraft) && !has_draft)
+            || (matches!(tool.0, Action::OpenMostRecent) && !has_recents)
         {
             Color::srgb(0.08, 0.10, 0.13)
         } else if matches!(tool.0, Action::Toggle) {
@@ -204,8 +215,11 @@ pub(super) fn input(
     // only the Play/Stop toggle (the visible Stop button) may
     // dispatch from a click. Every other tool is dropped here
     // instead of reaching dispatch as a rejected edit.
-    let clicked =
-        clicked.filter(|action| *mode != PlayMode::Playing || matches!(action, Action::Toggle));
+    // TASK-817: help likewise admits only its own toggle.
+    let clicked = clicked.filter(|action| {
+        (!help_open || matches!(action, Action::ToggleHelp))
+            && (*mode != PlayMode::Playing || matches!(action, Action::Toggle | Action::ToggleHelp))
+    });
     let drop = drops.read().find_map(|e| {
         if let FileDragAndDrop::DroppedFile { path_buf, .. } = e {
             Some(path_buf.clone())
@@ -215,6 +229,8 @@ pub(super) fn input(
     });
     let action = if close.read().count() > 0 || key(KeyCode::Escape) || key(KeyCode::KeyQ) {
         Action::Quit
+    } else if key(KeyCode::F1) {
+        Action::ToggleHelp
     } else if key(KeyCode::F5) {
         Action::Toggle
     } else if let Some(action) = clicked {
@@ -233,6 +249,13 @@ pub(super) fn input(
         Action::Reload
     } else if key(KeyCode::F9) {
         Action::Build
+    } else if key(KeyCode::F2) {
+        // TASK-817: resolve an armed project change.
+        Action::SwitchSave
+    } else if key(KeyCode::F3) {
+        Action::SwitchDiscard
+    } else if key(KeyCode::F4) {
+        Action::SwitchCancel
     } else if ctrl && key(KeyCode::KeyS) {
         Action::Save
     } else if ctrl
@@ -314,6 +337,12 @@ pub(super) fn input(
             },
         )
     };
+    // TASK-817 (UI-C05 negative): while help is open, canvas
+    // shortcuts never reach dispatch — only closing help (F1,
+    // Esc/close) or quitting through the gated paths may.
+    if help_open && !matches!(action, Action::ToggleHelp | Action::Quit) {
+        return;
+    }
     s.next = Some(action);
 }
 
@@ -380,9 +409,14 @@ pub(super) fn refresh(
         let value = match kind {
             Label::Scene => format!("{}{}", identity.scene_name, suffix),
             Label::Inspector => {
-                let name = s.entity()["name"].as_str().unwrap_or("None");
+                let name = s
+                    .selected_entity()
+                    .and_then(|e| e["name"].as_str())
+                    .unwrap_or("None");
                 if let Some(p) = s.position() {
                     format!("{name}    X {:.1}   Y {:.1}", p.x, p.y)
+                } else if s.selected_entity().is_none() {
+                    "Empty room".into()
                 } else {
                     name.into()
                 }
