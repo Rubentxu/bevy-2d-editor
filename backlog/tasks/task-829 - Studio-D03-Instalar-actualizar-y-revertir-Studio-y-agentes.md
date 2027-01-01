@@ -1,9 +1,11 @@
 ---
 id: TASK-829
 title: Studio D03 | Instalar, actualizar y revertir Studio y agentes
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:22:10Z'
+updated_date: '2027-01-01T10:18:56Z'
 labels:
   - studio-nativo
   - studio-d03
@@ -45,3 +47,15 @@ Entregar el cambio acotado y recibos, versiones e inventario de datos de cada pe
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar recibos, versiones e inventario de datos de cada perfil y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T10:18:56Z
+
+---
+
+Claim 829: implementador mcode-goal en worktree /var/tmp/mcode-829 rama mcode/task-829 base origin/main 0877070 (B01-B06+E1-01..03+E2-01 integrados; D01/D02/A01 en espera en sus worktrees, solo consumo). Reserva D03: scripts/install-user.sh (canal nativo separado de la web: install/doctor/rollback/uninstall con recibos y hashes), tests shell de suministro y evidencia INT-D03; sin tocar package-native-studio.sh de D01 salvo consumo, ni launcher salvo reporte, ni studio.rs/loader/fabrica D02. Builds con bld, CARGO_TARGET_DIR=/var/tmp/mcode-829/target, TMPDIR=/var/tmp/mcode-829-tmpdir. Sin push/merge/cierre.
+
+---
+<!-- COMMENTS:END -->
