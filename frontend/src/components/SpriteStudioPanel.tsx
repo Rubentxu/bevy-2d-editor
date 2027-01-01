@@ -1197,9 +1197,7 @@ export default function SpriteStudioPanel({
                         width: 20,
                         height: 20,
                         background: `rgb(${c[0]},${c[1]},${c[2]})`,
-                        border: active
-                          ? "2px solid #ffffff"
-                          : "1px solid #666",
+                        border: active ? "2px solid #ffffff" : "1px solid #666",
                       }}
                       onClick={() => {
                         setColorHex(hex);
