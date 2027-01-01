@@ -1,11 +1,11 @@
 ---
 id: TASK-830
 title: Studio A02 | Contrastar las cuatro ediciones en la matriz de capacidades
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:22:23Z'
-updated_date: '2027-01-01T18:23:28Z'
+updated_date: '2027-01-01T19:08:39Z'
 labels:
   - studio-nativo
   - studio-a02
@@ -83,3 +83,9 @@ Integración sobre origin/main d797610 (D02/D03 ya integrados): rebase limpio de
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 5de2bc1bfec4 tree 578666b7a8cd; closed via scripts/backlog-close.mjs 2027-01-01. Integrado en origin/main sobre d797610 (rebase limpio, 6 commits hasta 5de2bc1 incl. fix clippy propio unnecessary_to_owned x3 sin tocar baselines); pata F9/jugador E1/E3/E4 reejecutada PASS (gate D02 d02_ 6/6 + game_build 10/10, carpeta separada build/export/verify 7 ficheros, RESULT headless identico ticks=4); evidencia focal A02 reejecutada (a02 7/7, a01 4, capability_channels_793 4, atlas_case_799 5, sprite_compose_export 4, rig_cli 1, rig_parity 5, logic_animation_cli 5, editor-protocol 31); gates quick+contracts PASS en serie RUST_TEST_THREADS=1 tras flake ETXTBSY ajeno en game_build paralelo (aislado y en serie 236/236); lane opensandbox REAL 16/16 en contracts; NOT_RUN declarados: ventana Bevy viva (gestos, pulsacion F9 viva, camara y pose rig en ventana), ejecucion WebMCP en navegador, escalado 125-200%, plantilla F9 debug no release; AC5 abierto por su regla ante filas vivas no ejecutadas.
+<!-- SECTION:FINAL_SUMMARY:END -->
