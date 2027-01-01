@@ -1,11 +1,11 @@
 ---
 id: TASK-825
 title: Studio E4-02 | Mantener el rig unido al cuerpo del guardián
-status: In Progress
+status: Done
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
-updated_date: '2027-01-01T08:38:41Z'
+updated_date: '2027-01-01T14:52:00Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -84,3 +84,9 @@ Integration notes: fix is additive parenting inside spawn_one_instance only; des
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Receipts quick+contracts valid for HEAD 565d7c502ccf tree ae3c9d4a4607; closed via scripts/backlog-close.mjs 2027-01-01. Integrado en origin/main sobre 25d5ec6 (E4-01): rebase limpio 4 commits (25879be claim, 4829ccc fix rig_runtime spawn_one_instance parenta la skin bajo RigRoot, 9b3daaf tests task825+animacion-567, 565d7c5 evidence) con 0 conflictos y sin glue (terreno disjunto de E4-01: rig_runtime.rs/task825 frente a rig_service/wasm_rig_studio/engine-bridge; ambos lados conservados). Focal reejecutada en arbol unido (bld rust): task825_rig_attached 6/6, task824_rig_pose 9/9, rig_service 3/3, rig_cli 1/1, rig_parity 5/5, rig_pose_atomicity 6/6, rig_runtime 4/4, rig_slots 5/5, rig_fk 5/5, rig_runtime_incremental 10/10, skinning_preview 2/2, editor-model rig 79/79 y bone_clip 23/23, pin scene_cli 8/8 con editor-scene-cli fresco sha256 8211aa3368da5bc7. Gates bld+provider.env 127.0.0.1:18089: quick SUCCESS (tras npm ci en frontend por esbuild ausente y retiro del sello .quick-start.tree de la corrida propia fallida sin corrida activa); contracts SUCCESS intento1 con SUMMARY opensandbox-provider-tests=PASS 16/16 REAL ejecutados, nunca NOT_RUN contado como PASS. NOT_RUN declarados del implementador (PARTIAL honesto, nunca PASS): UI-R16 boton/bandeja Piel nativos, UI-R17 gesto Huesos nativo, ventana Bevy viva Piel/Huesos/teclado/foco/escala, pixeles GPU, spawn de rig en jugador exportado (loader), gestos GUI deshacer/volver-a-Escena, binding mecanico rig-root<->Enemy en preview. AC5 queda abierto por UI-R16/R17 NOT_RUN segun su regla. Revert: git revert de los 4 commits sobre main.
+<!-- SECTION:FINAL_SUMMARY:END -->
