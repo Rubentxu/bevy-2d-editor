@@ -1,9 +1,11 @@
 ---
 id: TASK-826
 title: Studio A01 | Consultar y editar por revisión desde los clientes de Studio
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - mcode-goal
 created_date: '2026-12-31T17:21:29Z'
+updated_date: '2027-01-01T08:41:01Z'
 labels:
   - studio-nativo
   - studio-a01
@@ -44,3 +46,15 @@ Entregar el cambio acotado y respuestas y lecturas independientes de los cliente
 - [ ] #1 Reproducir el caso real y su control sobre la misma revisión. Adjuntar respuestas y lecturas independientes de los clientes y distinguir PASS, FAIL y NOT_RUN.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2027-01-01T08:41:01Z
+
+---
+
+Claimed by mcode-goal in worktree /var/tmp/mcode-826 branch mcode/task-826 base origin/main 0877070. Scope: inventory consultation filter (operation/destination/permission, selection resolved first) + discovery service consumption + cross-client revision edit evidence (CLI/SDK/MCP, stale/permission/closed-session negatives). Live Bevy window NOT_RUN declared.
+
+---
+<!-- COMMENTS:END -->
