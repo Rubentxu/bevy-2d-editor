@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-01T06:22:23Z'
+updated_date: '2027-01-01T06:22:40Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -49,3 +49,16 @@ Entregar el cambio acotado y mapa de celdas, referencias y hashes tras deshacer.
 - [ ] #2 Comprobar regresiones de consumidores afectados según AGENTS.md, conservar originales y documentar cómo revertir. Verificar de forma independiente el destino y los recibos aplicables antes del cierre.
 - [ ] #3 Aplicar ACEPTACION.md al tramo nativo indicado, con teclado, ratón, foco y escalado. Comparar valores antes, después y tras reabrir. El HTML solo orienta el diseño.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: mcode-goal
+created: 2027-01-01T06:22:40Z
+
+---
+
+Claimed in worktree /var/tmp/mcode-821 branch mcode/task-821 at dc238f9 (origin/main); implementing AC1-6 E2-02 atlas repack preserving clip references. E2-01/TASK-820 integrating in parallel (mcode-820); implementing against current main, rebase-ready union.
+
+---
+<!-- COMMENTS:END -->
