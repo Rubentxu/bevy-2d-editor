@@ -321,6 +321,7 @@ pub fn rig_studio_set_scale(
 /// clip keys keep precedence over it.
 /// CAS + snapshot params per `rig_studio_create_template`.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
 pub fn rig_studio_set_rest(
     bone: &str,
     tx: f32,
