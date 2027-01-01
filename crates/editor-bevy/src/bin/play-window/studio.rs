@@ -205,8 +205,7 @@ fn projection(json: &Value, path: &Path) -> Result<SceneDocument, String> {
     if !matches!(obj.get("name"), Some(Value::String(_))) {
         obj.insert("name".into(), Value::from(stem));
     }
-    serde_json::from_value(v)
-        .map_err(|e| format!("scene is not a valid editor document: {e}"))
+    serde_json::from_value(v).map_err(|e| format!("scene is not a valid editor document: {e}"))
 }
 
 fn now_ms() -> u64 {
@@ -546,15 +545,10 @@ impl Studio {
         if self.gesture.is_some()
             && !matches!(
                 a,
-                Action::DragTo(_)
-                    | Action::ConfirmGesture
-                    | Action::CancelGesture
-                    | Action::Quit
+                Action::DragTo(_) | Action::ConfirmGesture | Action::CancelGesture | Action::Quit
             )
         {
-            return Err(
-                "Finish the current gesture first (Enter confirms, Esc cancels)".into(),
-            );
+            return Err("Finish the current gesture first (Enter confirms, Esc cancels)".into());
         }
         match a {
             Action::Quit => {
@@ -640,10 +634,7 @@ impl Studio {
             Action::Undo => {
                 self.service
                     .change_sets()
-                    .undo_change_set(
-                        &mut self.doc,
-                        &editor_bevy::operation_log::ProcessorApply,
-                    )
+                    .undo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
                 self.sync_translations_from_doc();
                 self.sync_all_transforms(world);
@@ -657,10 +648,7 @@ impl Studio {
             Action::Redo => {
                 self.service
                     .change_sets()
-                    .redo_change_set(
-                        &mut self.doc,
-                        &editor_bevy::operation_log::ProcessorApply,
-                    )
+                    .redo_change_set(&mut self.doc, &editor_bevy::operation_log::ProcessorApply)
                     .map_err(|e| format!("{}: {e}", e.code().as_str()))?;
                 self.sync_translations_from_doc();
                 self.sync_all_transforms(world);
@@ -819,6 +807,413 @@ mod tests {
         assert_eq!(translation(persisted.entity()).unwrap()["custom"], 99);
         fs::remove_dir_all(&dir).unwrap();
     }
+    // ---- TASK-813: shared Studio/SDK history and revision ----
+
+    fn write_scene(dir: &Path, name: &str, scene_id: &str, x: i64, y: i64) -> PathBuf {
+        let scenes = dir.join("scenes");
+        fs::create_dir_all(&scenes).unwrap();
+        let doc = json!({
+            "version": "0.1", "scene_id": scene_id, "name": name, "custom": [1, 2],
+            "entities": [{
+                "id": "floor", "name": "Floor",
+                "components": [{
+                    "type_id": "editor.Transform2D",
+                    "values": {"translation": {"x": x, "y": y, "custom": 99}}
+                }]
+            }]
+        });
+        let path = scenes.join(format!("{scene_id}.scene.json"));
+        fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap()).unwrap();
+        path
+    }
+
+    fn project_fixture(label: &str) -> (PathBuf, PathBuf) {
+        let dir = scratch(label);
+        fs::write(
+            dir.join("project.json"),
+            r#"{"version":"0.1","name":"b03-fixture","scenes":["main"],"scene_assets":[],"active_scene":"main"}"#,
+        )
+        .unwrap();
+        let scene = write_scene(&dir, "Room", "main", 2, 3);
+        (dir, scene)
+    }
+
+    fn studio_world(dir: &Path, scene: &Path, id: &str, x: f32, y: f32) -> (World, Entity) {
+        let mut world = World::new();
+        world.insert_resource(PlayMode::Edit);
+        world.insert_resource(resolve_identity(scene, Some(dir), "Room", "main"));
+        let entity = world
+            .spawn((SceneStableId(id.into()), Transform::from_xyz(x, y, 1.)))
+            .id();
+        (world, entity)
+    }
+
+    fn view_position(world: &World, entity: Entity) -> (f32, f32) {
+        let t = world.get::<Transform>(entity).unwrap().translation;
+        (t.x, t.y)
+    }
+
+    fn doc_floor(doc: &SceneDocument) -> (f64, f64) {
+        let entity = doc
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == "floor")
+            .unwrap();
+        let component = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.Transform2D")
+            .unwrap();
+        let t = &component.values["translation"];
+        (t["x"].as_f64().unwrap(), t["y"].as_f64().unwrap())
+    }
+
+    fn file_hashes(dir: &Path) -> Vec<String> {
+        let mut found = Vec::new();
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else {
+                    out.push(path.display().to_string());
+                }
+            }
+        }
+        walk(dir, &mut found);
+        found.sort();
+        found
+    }
+
+    /// AC1 + UI-C13/C14 + AC4 rehearsal: one drag is one transaction;
+    /// the SDK reads the saved value, undoes/redoes on the shared
+    /// service, and Studio reflects each state after reload.
+    #[test]
+    fn drag_is_one_shared_transaction_sdk_undo_redo_studio_reflects() {
+        let (dir, scene) = project_fixture("b03-cross");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        assert_eq!(state.logical_path, "scenes/main.scene.json");
+        let rev0 = state.revision.clone();
+        assert_eq!(rev0, content_revision(&fs::read(&scene).unwrap()));
+        assert!(!state.can_undo() && !state.can_redo());
+
+        // One drag (two preview samples) confirmed: a single group.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(5., 3.)))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(5., 7.)))
+            .unwrap();
+        // Preview isolation: the typed projection (and thus revision
+        // and history) has not moved yet.
+        assert_eq!(state.doc_position("floor"), Some(Vec2::new(2., 3.)));
+        assert_eq!(state.position(), Some(Vec2::new(5., 7.)));
+        state.dispatch(&mut world, Action::ConfirmGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 7.)));
+        assert_eq!(view_position(&world, floor), (5., 7.));
+        let history = state.service.change_sets().history();
+        assert_eq!(history.get_log_size(), 2, "one group of two field ops");
+        assert!(state.can_undo() && !state.can_redo());
+
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let rev1 = state.revision.clone();
+        assert_ne!(rev1, rev0);
+        assert_eq!(rev1, content_revision(&fs::read(&scene).unwrap()));
+
+        // SDK surface (a second service instance = another process):
+        // same revision identity, reads the new value.
+        let sdk = SceneService::open_project(&dir).unwrap();
+        let info = sdk.get("scenes/main.scene.json").unwrap();
+        assert_eq!(info.revision, rev1);
+        let (_, sdk_doc) = sdk.open("scenes/main.scene.json").unwrap();
+        assert_eq!(doc_floor(&sdk_doc), (5., 7.));
+        assert_eq!(document_revision(&sdk_doc), document_revision(&state.doc));
+
+        // AC4 rehearsal: preview + reject against the current
+        // revision changes no byte and records no history.
+        let bytes_before = fs::read(&scene).unwrap();
+        let rehearsal = PendingChangeSet {
+            id: "studio-rehearsal".into(),
+            origin: ChangeOrigin::Human,
+            actor: Principal::User,
+            rationale: "rehearsal that must not land".into(),
+            ops: vec![
+                serde_json::to_value(Command::SetComponentField {
+                    entity_id: editor_model::ids::StableId::new("floor"),
+                    type_id: ComponentTypeId::new("editor.Transform2D"),
+                    field_path: "translation.x".into(),
+                    value: json!(99),
+                })
+                .unwrap(),
+            ],
+            submitted_at_ms: 1,
+            base_revision: Some(ObservedRevision::new(document_revision(&sdk_doc))),
+            selection: None,
+        };
+        let preview = sdk
+            .preview_change_set_at(
+                "scenes/main.scene.json",
+                &rehearsal,
+                &editor_bevy::operation_log::ProcessorApply,
+            )
+            .unwrap();
+        assert_eq!(
+            preview.preview_revision,
+            document_revision(&preview.preview)
+        );
+        assert_eq!(doc_floor(&preview.preview), (99., 7.));
+        let (rejected_info, _) = sdk
+            .reject_change_set_at("scenes/main.scene.json", &rehearsal)
+            .unwrap();
+        assert_eq!(rejected_info.revision, rev1);
+        assert_eq!(fs::read(&scene).unwrap(), bytes_before);
+        assert_eq!(sdk.change_set_history().get_log_size(), 0);
+
+        // SDK undo on the shared service: Studio reflects on reload.
+        let shared = state.service.clone();
+        let (info2, mut sdk_doc2) = shared.open("scenes/main.scene.json").unwrap();
+        let receipt = shared
+            .change_sets()
+            .undo_change_set(&mut sdk_doc2, &editor_bevy::operation_log::ProcessorApply)
+            .unwrap();
+        assert_eq!(receipt.op_count, 2, "the drag undoes as one unit");
+        shared
+            .save("scenes/main.scene.json", &sdk_doc2, Some(&info2.revision))
+            .unwrap();
+        state.dispatch(&mut world, Action::Reload).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(2., 3.)));
+        assert_eq!(state.json["custom"], json!([1, 2]));
+        assert_eq!(translation(state.entity()).unwrap()["custom"], 99);
+        assert!(state.can_redo());
+
+        // SDK redo, Studio reloads and shows the moved value again.
+        let (info3, mut sdk_doc3) = shared.open("scenes/main.scene.json").unwrap();
+        shared
+            .change_sets()
+            .redo_change_set(&mut sdk_doc3, &editor_bevy::operation_log::ProcessorApply)
+            .unwrap();
+        let saved3 = shared
+            .save("scenes/main.scene.json", &sdk_doc3, Some(&info3.revision))
+            .unwrap();
+        assert_eq!(
+            saved3.revision,
+            content_revision(&fs::read(&scene).unwrap())
+        );
+        assert_eq!(doc_floor(&sdk_doc3), (5., 7.));
+        state.dispatch(&mut world, Action::Reload).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 7.)));
+        assert_eq!(document_revision(&state.doc), document_revision(&sdk_doc3));
+
+        // UI-C14: undo, then a fresh edit invalidates the redo branch.
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(2., 3.)));
+        assert!(state.can_redo());
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        assert!(!state.can_redo());
+        assert!(state.dispatch(&mut world, Action::Redo).is_err());
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(2., 3.)));
+        assert!(state.dispatch(&mut world, Action::Undo).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// AC2 + UI-C15: cancelling a gesture restores the view without
+    /// advancing the revision, creating history, or changing bytes;
+    /// confirming creates exactly one group.
+    #[test]
+    fn gesture_cancel_restores_without_revision_history_or_bytes() {
+        let (dir, scene) = project_fixture("b03-cancel");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let bytes_before = fs::read(&scene).unwrap();
+        let revision_before = state.revision.clone();
+        let history_before = state.service.change_sets().history().get_log_size();
+        assert_eq!(history_before, 2);
+
+        // Escape (Quit) during a drag cancels only the gesture.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(9., 9.)))
+            .unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(9., 9.)));
+        assert_eq!(view_position(&world, floor), (9., 9.));
+        assert!(state.dirty);
+        assert!(state.dispatch(&mut world, Action::Save).is_err());
+        assert!(state.dispatch(&mut world, Action::Move(Vec2::X)).is_err());
+        let err = state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert!(err.contains("Gesture cancelled"), "{err}");
+        assert!(state.gesture.is_none());
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        assert_eq!(view_position(&world, floor), (3., 3.));
+        assert!(!state.dirty);
+        assert_eq!(state.revision, revision_before);
+        assert_eq!(fs::read(&scene).unwrap(), bytes_before);
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            history_before
+        );
+
+        // Explicit cancel action: same guarantees.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(8., 8.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        assert!(!state.dirty);
+        assert_eq!(fs::read(&scene).unwrap(), bytes_before);
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            history_before
+        );
+
+        // Confirm: exactly one new group, undone in one step.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(4., 3.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::ConfirmGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(4., 3.)));
+        assert_eq!(
+            state.service.change_sets().history().get_log_size(),
+            history_before + 2
+        );
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// AC3 negative control: a stale writer on either surface gets an
+    /// identifiable revision conflict; the external file and every
+    /// derived file stay untouched; conscious reload + repeat works.
+    #[test]
+    fn stale_writer_conflict_leaves_file_and_derived_untouched() {
+        use editor_application::scene_service::SemanticError;
+        let (dir, scene) = project_fixture("b03-conflict");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, _) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let rev1 = state.revision.clone();
+
+        // External surface moves the scene first.
+        let sdk = SceneService::open_project(&dir).unwrap();
+        let (info, mut external) = sdk.open("scenes/main.scene.json").unwrap();
+        assert_eq!(info.revision, rev1);
+        let floor = external
+            .entities
+            .iter_mut()
+            .find(|e| e.id.as_str() == "floor")
+            .unwrap();
+        floor.components[0]
+            .values
+            .pointer_mut("/translation/x")
+            .unwrap()
+            .clone_from(&json!(42));
+        let rev2 = sdk
+            .save("scenes/main.scene.json", &external, Some(&rev1))
+            .unwrap()
+            .revision;
+        let external_bytes = fs::read(&scene).unwrap();
+        let files_before = file_hashes(&dir);
+
+        // Studio, still holding rev1-based state, edits and saves.
+        state.dispatch(&mut world, Action::Move(Vec2::Y)).unwrap();
+        let err = state.dispatch(&mut world, Action::Save).unwrap_err();
+        assert!(err.contains("revision_conflict"), "{err}");
+        assert!(err.contains(&rev1), "{err}");
+        assert!(err.contains(&rev2), "{err}");
+        assert_eq!(fs::read(&scene).unwrap(), external_bytes);
+        assert_eq!(file_hashes(&dir), files_before, "no derived file written");
+
+        // The SDK stale writer is refused typed, same identity.
+        let mut stale_doc = external.clone();
+        stale_doc.entities[0].components[0]
+            .values
+            .pointer_mut("/translation/y")
+            .unwrap()
+            .clone_from(&json!(77));
+        match sdk.save("scenes/main.scene.json", &stale_doc, Some(&rev1)) {
+            Err(SemanticError::RevisionConflict {
+                expected, actual, ..
+            }) => {
+                assert_eq!(expected, rev1);
+                assert_eq!(actual.as_deref(), Some(rev2.as_str()));
+            }
+            other => panic!("expected typed RevisionConflict, got {other:?}"),
+        }
+        assert_eq!(fs::read(&scene).unwrap(), external_bytes);
+
+        // Conscious reload (discard the stale working copy) + repeat.
+        let mut reloaded = Studio::read(&scene).unwrap();
+        assert_eq!(reloaded.revision, rev2);
+        assert_eq!(reloaded.position(), Some(Vec2::new(42., 3.)));
+        let (mut world2, _) = studio_world(&dir, &scene, "floor", 42., 3.);
+        reloaded
+            .dispatch(&mut world2, Action::Move(Vec2::Y))
+            .unwrap();
+        reloaded.dispatch(&mut world2, Action::Save).unwrap();
+        assert_eq!(
+            reloaded.revision,
+            content_revision(&fs::read(&scene).unwrap())
+        );
+        assert_eq!(
+            sdk.get("scenes/main.scene.json").unwrap().revision,
+            reloaded.revision
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// AC2 second half: two independent resources keep their own
+    /// changes and revisions; neither save disturbs the other file.
+    #[test]
+    fn two_independent_resources_keep_their_changes() {
+        let (dir, scene) = project_fixture("b03-two");
+        let second = write_scene(&dir, "Second", "second", 10, 20);
+        let mut main = Studio::read(&scene).unwrap();
+        let (mut world_main, _) = studio_world(&dir, &scene, "floor", 2., 3.);
+        main.dispatch(&mut world_main, Action::Move(Vec2::X))
+            .unwrap();
+        main.dispatch(&mut world_main, Action::Save).unwrap();
+        let main_bytes = fs::read(&scene).unwrap();
+        let main_rev = main.revision.clone();
+
+        let mut other = Studio::read(&second).unwrap();
+        assert_eq!(other.logical_path, "scenes/second.scene.json");
+        let (mut world_other, _) = studio_world(&dir, &second, "floor", 10., 20.);
+        other
+            .dispatch(&mut world_other, Action::Move(Vec2::Y))
+            .unwrap();
+        other.dispatch(&mut world_other, Action::Save).unwrap();
+        assert_ne!(other.revision, main_rev);
+        assert_eq!(fs::read(&scene).unwrap(), main_bytes, "main file untouched");
+        assert_eq!(other.position(), Some(Vec2::new(10., 21.)));
+
+        let sdk = SceneService::open_project(&dir).unwrap();
+        assert_eq!(
+            sdk.get("scenes/main.scene.json").unwrap().revision,
+            main_rev
+        );
+        assert_eq!(
+            sdk.get("scenes/second.scene.json").unwrap().revision,
+            other.revision
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn invalid_components_return_error_and_legacy_id_defaults_to_stem() {
         let p = Path::new("one.json");

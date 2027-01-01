@@ -237,8 +237,7 @@ pub(super) fn input(
         Action::Save
     } else if ctrl
         && (key(KeyCode::KeyY)
-            || (keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-                && key(KeyCode::KeyZ)))
+            || (keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) && key(KeyCode::KeyZ)))
     {
         Action::Redo
     } else if ctrl && key(KeyCode::KeyZ) {
