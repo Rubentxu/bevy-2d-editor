@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:29Z'
-updated_date: '2027-01-01T08:41:01Z'
+updated_date: '2027-01-01T08:58:45Z'
 labels:
   - studio-nativo
   - studio-a01
@@ -55,6 +55,14 @@ created: 2027-01-01T08:41:01Z
 ---
 
 Claimed by mcode-goal in worktree /var/tmp/mcode-826 branch mcode/task-826 base origin/main 0877070. Scope: inventory consultation filter (operation/destination/permission, selection resolved first) + discovery service consumption + cross-client revision edit evidence (CLI/SDK/MCP, stale/permission/closed-session negatives). Live Bevy window NOT_RUN declared.
+
+---
+
+created: 2027-01-01T08:58:45Z
+
+---
+
+Evidence (branch mcode/task-826, base origin/main 0877070; commits 955a6f8 claim, b40b99e feat, e5a655c tests, 00c040a parity doc). AC4: consult_capabilities in editor-protocol inventory filters by operation/family, destination surface and granted permission before context; discovery-query consumes it (editor-application discovery.rs), returns document revision, no media payload; stale selection fails typed before consultation. AC1/2/3: a01_revision_clients 4/4 on real binaries — same translation.x -270->42 revision-guarded edit on equivalent CLI/SDK/MCP copies, independent read-back (other client + stored file, y=-116 intact), stale revision_conflict with bytes unchanged on all three, MCP --read-only permission_denied, closed SDK session dispatches nothing; ChangeSet preview delta + shared-history undo/redo persisted and reopened. Counts: protocol 31, application lib 229+1 ignored, discovery int 5, changeset 11, channels793 4, a01 4. NOT_RUN declared (criterion stays open on those surfaces): live Wayland Bevy window, WebMCP browser execution, Code Mode OpenSandbox executor. Revert: git revert 00c040a e5a655c b40b99e (955a6f8 claim only). Tmpdirs: /var/tmp/mcode-826-tmpdir, worktree /var/tmp/mcode-826.
 
 ---
 <!-- COMMENTS:END -->
