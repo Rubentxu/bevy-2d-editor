@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
-updated_date: '2027-01-01T08:23:52Z'
+updated_date: '2027-01-01T08:38:41Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -57,6 +57,30 @@ created: 2027-01-01T08:23:51Z
 ---
 
 Claim on branch mcode/task-825 (base ae8a69b=origin/main B01-B06+E1-01+E1-02+E2-01) in isolated worktree /var/tmp/mcode-825. Reserve: rig attach/deform adherence (rig_runtime projection, slots/skinning consumers, guardian LUMI case). Untouched: E4-01 pose/IK in mcode-824 (consume only), play-window studio.rs (E1-03), atlas/clips E2/E3 lanes, other worktrees. No push, no close.
+
+---
+
+created: 2027-01-01T08:38:41Z
+
+---
+
+Evidence E4-02 on branch mcode/task-825 (claim 96a081b, fix 1e31374, tests 6fe8a2f, base ae8a69b=origin/main). No push, no close; AC boxes left unchecked for the independent verifier. Overall PARTIAL: runtime legs PASS, native-UI and exported-player legs NOT_RUN below.
+
+What changed (reserve only): crates/editor-bevy/src/rig_runtime.rs spawn_one_instance now parents the skinned-mesh entity under the rig root (TASK-825). Bug found by the new witness: studio spawns left the skin unparented at the origin with rig-local deformed vertices, so bones/slots rode the root transform while the skin stayed behind — instance B (stagger root x=220) hand vertex at bevy (55,50) vs pure (275,50), hierarchy correct yet piece misaligned. RED captured pre-fix (5 passed, 1 failed). Standalone skinning::spawn_skinned_mesh contract untouched. New crates/editor-bevy/tests/task825_rig_attached.rs (6 tests, hand-built guardian: asymmetric hand placement offset (12,3) rot 0.4, badge equipped only by skin_b, weight-1 forearm vertex) + evidence section in examples/lumi/animacion-567.md. Untouched: E4-01 pose/IK (mcode-824), play-window studio.rs (E1-03), atlas/clips lanes, other worktrees.
+
+Evidence by criterion (candidate 6fe8a2f; bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-825/target, TMPDIR=/var/tmp/mcode-825-tmpdir, tools/alsa-shim.sh generated in worktree):
+- AC1 PASS headless-Play seam, player leg NOT_RUN: edited_keyframe_moves_expected_member_at_tick (reach clip t=500: pelvis body key +40x and forearm rotation 0.9 move the hand anchor to the pure root∘FK∘placement affine; boot member keeps pelvis-relative offset; B bit-identical) + walking_and_turning_body_carries_anchor_and_skin (walk +110 delta on anchor and skin vertex, 90° turn single-application affine, respawn restart exact). Exported-player execution NOT_RUN: flat loader preserves rig_studio as data but spawns no deformation (TASK-814 audit VisualDegradation; loader lane outside reserve). Pixel-GPU 'visual' leg NOT_RUN by declared matrix witness.
+- AC2 PASS runtime level, GUI gesture NOT_RUN: alternating_instances_and_undo_restore_pose_across_reload (edit A leaves B local-transform bits identical and vice versa; undo restores A anchor exactly pre-edit, kept B edit intact, and again after SceneDocument serde reload+respawn; selected_instance survives export/reopen). Native Escena-return/history gestures NOT_RUN (history/play-window lanes).
+- AC3 PASS: negative_controls_no_rig_and_double_gyro (body entity walks +110 while a rig-less copy exposes 0 RigRoot/0 RigSlot — anchor comparison fails as required; asymmetric anchor matches single placement and differs >0.5 from double-placement and double-root-rotation corruptions).
+- AC4 PASS except exported-player leg: equipping_only_second_instance_and_piece_swap_isolation (only B equipped: badge present, hand_b/steel; swapping A skin_skin_b→piece leaves B entities/bits/anchor untouched, profile swap back likewise; badge quad vertex geometrically on pure anchor AND parented under spine — misalignment detector via root-missing corruption drift; document export + fresh-world restart reproduce anchors with selection=B).
+- AC5 OPEN per its own rule: matrix below; obligatory rows UI-R16/UI-R17 NOT_RUN keep it open.
+
+Matrix E4-02 (9 rows) on 6fe8a2f:
+UI-R16 NOT_RUN (native Piel button/reference overlay; rigid-piece runtime evidence under REF-SPI-12/DB-02). UI-R17 NOT_RUN (native Huesos button/selection gesture; runtime visibility slice under REF-XO2). REF-SPI-11 PASS (per-instance skin/attachment/tint; A swap leaves B bit-identical). REF-SPI-12 PASS (90° turn = single root rotation; 1 and 2 full turns return anchor; double-application corruptions detectable). REF-DB-02 PASS (walk/restart world transforms of linked hand piece in 3 states). REF-DB-03 PASS runtime swap leg (A piece swapped, B piece+anchors preserved; Play-return UI leg NOT_RUN). REF-DB-04 PASS (weight-1 vertex = FK origin rig-local and world at posed tick; pre-fix RED above). REF-XO2 PARTIAL (runtime Visibility::Hidden on skin+slots leaves bone globals and stored deformation unchanged, posed forearm stays posed; UI toggle legs NOT_RUN). INT-E4-02 PARTIAL (equip only second instance, world anchor across profile change/restart/document export, misaligned-piece detector, no-rig + double-gyro controls PASS; exported-player spawn NOT_RUN, loader lane).
+
+Runs (exact): bld rust cargo test -p editor-bevy --test task825_rig_attached 6/6; regressions same invocation family: rig_runtime 4/4, rig_slots 5/5, rig_fk 5/5, skinning_preview 2/2, rig_runtime_incremental 10/10, task567_lumi_animation 5/5 +1 ignored (pre-existing regenerate payload). clippy-ratchet native OK: 1634 warnings, 416 baseline pairs, new=0 increased=0. rustfmt --edition 2024 --check on both touched Rust files clean (repo-wide fmt has pre-existing drift in untouched files; cargo fmt -p editor-bevy collateral was reverted, only rig_runtime.rs + new test kept).
+
+Integration notes: fix is additive parenting inside spawn_one_instance only; despawn paths already despawn the skinned entity explicitly before the root, rollback on spawn error unchanged; actors expecting an unparented skinned entity at scene root would now find it under RigRoot (World queries by component unaffected; GlobalTransform now correctly includes the root). Rebase risk vs E4-01 (mcode-824): disjoint files (rig_runtime.rs vs rig_service/wasm_rig_studio/model rig_studio); E4-01 ops consumed read-only via existing RigStudioState/RigService-surface state shapes — none needed new ops. Revert: git revert 6fe8a2f 1e31374 (claim commit board-only). Tmpdirs: /var/tmp/mcode-825 (worktree+target incl. alsa-shim), /var/tmp/mcode-825-tmpdir (TMPDIR + rig825.patch scratch). NOT_RUN express: native Bevy window Piel/Huesos toggles, keyboard/focus/scaling legs, GPU pixels, exported-player rig spawn, GUI undo/Escena-return gestures, mechanical rig-root↔Enemy-entity binding in preview composition (root now carries skin correctly once placed; binding Enemy→root remains preview lane, animacion-567 hueco 1).
 
 ---
 <!-- COMMENTS:END -->
