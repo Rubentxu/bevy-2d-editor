@@ -2268,18 +2268,28 @@ pub enum CapabilityAbsence {
     NotAuthorized,
     /// Implemented and authorized, but not on the named surface.
     NotOnSurface,
+    /// TASK-826: the consulted session does not hold the
+    /// passport's `required_permission` (consultation axis
+    /// only — [`capability_absence`] never reports this because
+    /// it takes no granted set).
+    PermissionNotGranted,
+    /// TASK-826: the passport does not match the operation
+    /// (exact id or family) named by the consultation.
+    OperationMismatch,
 }
 
 impl CapabilityAbsence {
     /// Every variant, in the priority order [`capability_absence`]
     /// reports them (most specific cause first).
-    pub const ALL: [CapabilityAbsence; 6] = [
+    pub const ALL: [CapabilityAbsence; 8] = [
         CapabilityAbsence::NotInInventory,
         CapabilityAbsence::NotImplemented,
         CapabilityAbsence::UiOnly,
         CapabilityAbsence::McpNotApplicable,
         CapabilityAbsence::NotAuthorized,
         CapabilityAbsence::NotOnSurface,
+        CapabilityAbsence::PermissionNotGranted,
+        CapabilityAbsence::OperationMismatch,
     ];
 
     /// Kebab-case wire name — the spelling absence notes cite.
@@ -2291,6 +2301,8 @@ impl CapabilityAbsence {
             CapabilityAbsence::McpNotApplicable => "mcp-not-applicable",
             CapabilityAbsence::NotAuthorized => "not-authorized",
             CapabilityAbsence::NotOnSurface => "not-on-surface",
+            CapabilityAbsence::PermissionNotGranted => "permission-not-granted",
+            CapabilityAbsence::OperationMismatch => "operation-mismatch",
         }
     }
 }
@@ -2825,6 +2837,18 @@ pub fn channel_view(
                 passport.id
             ),
         ),
+        // Consultation-only causes (TASK-826): `capability_absence`
+        // never returns them, so this arm is defensive only — a
+        // consultation verdict travels on `ConsultedCapability`,
+        // not on the session axis.
+        Some(CapabilityAbsence::PermissionNotGranted | CapabilityAbsence::OperationMismatch) => (
+            SessionAvailability::SurfaceAbsent,
+            format!(
+                "'{}' is absent from this consultation by a cause \
+                 capability_absence does not report",
+                passport.id
+            ),
+        ),
         None if surface_reachable => (
             SessionAvailability::Available,
             match surface {
@@ -2871,6 +2895,178 @@ pub fn channel_view(
         session_cause,
         last_effect,
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Pre-context consultation (TASK-826)
+//
+// Clients (SDK, CLI, MCP) consult capabilities BEFORE any
+// context is delivered to a caller. This pure filter is that
+// gate over the derived passports — the one contract every
+// client surface reads instead of re-deriving its own list:
+//
+// - operation: an exact passport id, or a family name
+//   (`capability_family`) when the caller asks for a whole
+//   family; `None` asks for every operation. A requested
+//   operation that matches nothing offers nothing — the
+//   filter never broadens past the request.
+// - destination: the consulted surface (`Cli`/`Sdk`/`Mcp`/…),
+//   via the same typed absence causes as `capability_absence`.
+// - permission: the session's granted permissions, when the
+//   caller supplies them. A passport whose
+//   `required_permission` is not granted is excluded with
+//   `PermissionNotGranted` (or listed with
+//   `permission_granted == false` when unavailable entries are
+//   requested). `None` means the permission axis was not
+//   supplied (legacy callers): nothing is granted and nothing
+//   is filtered out on this axis. Grants here are the
+//   *consulting session's own* grants, asserted by the surface
+//   that owns the session; the dispatch gate of that surface
+//   remains the only authority that can refuse an execution.
+// - selection: deliberately NOT an axis of this filter —
+//   passports carry no per-selection applicability, and
+//   inventing one would diverge from the inventory. Callers
+//   resolve the selection first (discovery fails typed on a
+//   stale ref before consulting), so a stale selection never
+//   reaches this gate and no context is delivered for it.
+//
+// The consultation delivers passport metadata only: no images
+// or traces are embedded or promised by a hit. Media loads
+// on demand through the explicit lens/asset operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapabilityConsultationRequest<'a> {
+    /// Exact passport id, or a family name (`entity`) for the
+    /// whole family; `None` requests every operation.
+    pub operation: Option<&'a str>,
+    /// Destination surface; `None` asks about any surface.
+    pub surface: Option<CapabilitySurface>,
+    /// Permissions the consulted session holds; `None` when
+    /// the caller supplies no permission axis (nothing is
+    /// granted, nothing is permission-filtered).
+    pub granted_permissions: Option<&'a [&'a str]>,
+    /// List unavailable passports that apply to the consulted
+    /// destination (not implemented, ui-only, or
+    /// permission-not-granted) flagged instead of excluding
+    /// them. Operation mismatch and not-on-destination
+    /// absences are never listed: they are outside the
+    /// request itself.
+    pub include_unavailable: bool,
+}
+
+/// One passport a consultation offers, with the consulted
+/// session's permission verdict for it (TASK-826).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConsultedCapability<'a> {
+    /// The offered passport (borrowed from the consulted set).
+    pub passport: &'a CapabilityPassport,
+    /// Whether the consulted session's granted set (when
+    /// supplied) contains this passport's required permission.
+    pub permission_granted: bool,
+}
+
+impl ConsultedCapability<'_> {
+    /// The three-axis channel view ([`channel_view`]) for this
+    /// consulted passport, with `permission_granted` carrying
+    /// the consultation verdict instead of `channel_view`'s
+    /// standing `false`.
+    pub fn channel_view(
+        &self,
+        surface: Option<CapabilitySurface>,
+        surface_reachable: bool,
+        last_effect: Option<CheckedEffect>,
+    ) -> CapabilityChannelView {
+        let mut view = channel_view(self.passport, surface, surface_reachable, last_effect);
+        view.permission_granted = self.permission_granted;
+        view
+    }
+}
+
+/// Result of one [`consult_capabilities`] call (TASK-826):
+/// offered passports in inventory order, plus every excluded
+/// passport with its typed cause — an exclusion is explained,
+/// never silently dropped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityConsultation<'a> {
+    /// Passports matching the operation, destination and
+    /// permission axes (plus unavailable ones when requested).
+    pub offered: Vec<ConsultedCapability<'a>>,
+    /// `(passport id, cause)` for every passport not offered.
+    pub excluded: Vec<(&'static str, CapabilityAbsence)>,
+}
+
+/// The consultation absence cause for one passport, or `None`
+/// when the passport is offered. Causes are reported most
+/// specific to the request first: operation mismatch (outside
+/// the request), then the surface axes of
+/// [`capability_absence`], then the missing permission.
+pub fn capability_consultation_absence(
+    passport: &CapabilityPassport,
+    request: &CapabilityConsultationRequest<'_>,
+) -> Option<CapabilityAbsence> {
+    if let Some(operation) = request.operation
+        && passport.id != operation
+        && capability_family(passport.id) != operation
+    {
+        return Some(CapabilityAbsence::OperationMismatch);
+    }
+    if let Some(absence) = capability_absence(Some(passport), request.surface) {
+        return Some(absence);
+    }
+    if let Some(granted) = request.granted_permissions
+        && !granted.contains(&passport.required_permission)
+    {
+        return Some(CapabilityAbsence::PermissionNotGranted);
+    }
+    None
+}
+
+/// Filter a derived passport set by operation, destination
+/// and granted permission before any context is delivered
+/// (TASK-826 AC4). Pure: registers nothing, grants nothing
+/// beyond reporting the caller-supplied session grants, and
+/// preserves inventory order in both halves.
+pub fn consult_capabilities<'a>(
+    passports: &'a [CapabilityPassport],
+    request: &CapabilityConsultationRequest<'_>,
+) -> CapabilityConsultation<'a> {
+    let mut offered = Vec::new();
+    let mut excluded = Vec::new();
+    for passport in passports {
+        let permission_granted = request
+            .granted_permissions
+            .is_some_and(|granted| granted.contains(&passport.required_permission));
+        match capability_consultation_absence(passport, request) {
+            None => offered.push(ConsultedCapability {
+                passport,
+                permission_granted,
+            }),
+            Some(CapabilityAbsence::OperationMismatch) => {
+                excluded.push((passport.id, CapabilityAbsence::OperationMismatch));
+            }
+            // Listing unavailable entries shows the ones that
+            // apply to the consulted destination but fail an
+            // availability/permission axis — never entries the
+            // destination does not expose at all (not-on-surface,
+            // mcp-not-applicable and not-authorized stay
+            // excluded, as the discovery projection always did).
+            Some(
+                CapabilityAbsence::NotImplemented
+                | CapabilityAbsence::UiOnly
+                | CapabilityAbsence::PermissionNotGranted,
+            ) if request.include_unavailable
+                && request
+                    .surface
+                    .is_none_or(|surface| passport.surfaces.contains(&surface)) =>
+            {
+                offered.push(ConsultedCapability {
+                    passport,
+                    permission_granted,
+                });
+            }
+            Some(cause) => excluded.push((passport.id, cause)),
+        }
+    }
+    CapabilityConsultation { offered, excluded }
 }
 
 /// Contrast one channel's derived (published) tool surface with
@@ -3131,7 +3327,9 @@ mod tests {
                 "ui-only",
                 "mcp-not-applicable",
                 "not-authorized",
-                "not-on-surface"
+                "not-on-surface",
+                "permission-not-granted",
+                "operation-mismatch"
             ]
         );
     }

@@ -85,14 +85,15 @@ use editor_model::logic_registry::{DestinationSupport, LogicDestination, node_ty
 use editor_model::scene_asset_catalog::SceneAssetCatalog;
 use editor_model::semantic_selection::{
     ResolutionContext, ResolvedRef, Selection, SelectionError, SemanticIntent, SemanticRef,
-    SemanticTarget, resolve_intent, resolve_ref, resolve_selection,
+    SemanticTarget, document_revision, resolve_intent, resolve_ref, resolve_selection,
 };
 use editor_protocol::CapabilityEffect;
 use editor_protocol::CapabilityPassport;
 use editor_protocol::CapabilitySurface;
 use editor_protocol::EvidenceStatus;
 use editor_protocol::inventory::{
-    CapabilityAbsence, capability_absence, capability_family, passport_by_id, passports_on_surface,
+    CapabilityAbsence, CapabilityConsultationRequest, ConsultedCapability, capability_family,
+    consult_capabilities, passport_by_id,
 };
 use editor_protocol::lenses::{
     DEFAULT_LENS_LIMIT, LensKind, LensQuery, MAX_LENS_LIMIT, query_lens, resolve_item,
@@ -152,6 +153,26 @@ pub struct DiscoveryQuery {
     /// flags. Default: available only.
     #[serde(default)]
     pub include_unavailable: bool,
+    /// Operation axis (TASK-826): exact passport id
+    /// (`component.set_field`) or family (`entity`) to
+    /// consult; `None` consults every operation. An unknown
+    /// operation offers nothing (typed operation-mismatch
+    /// exclusions in the absence note), never a broadening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// Permission axis (TASK-826): permissions the consulted
+    /// session holds. When supplied, capabilities whose
+    /// `required_permission` is absent are filtered out
+    /// before any context is delivered (listed flagged only
+    /// with `include_unavailable`); when absent (`None`), the
+    /// axis is not supplied — legacy callers keep the
+    /// pre-TASK-826 listing with `permission_granted: false`
+    /// on every hit. The exposing surface's dispatch gate
+    /// remains the only grant authority; this filter only
+    /// stops context delivery for operations the session
+    /// already knows it may not use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_permissions: Option<Vec<String>>,
     /// Zero-based offset into both paged halves.
     #[serde(default)]
     pub offset: usize,
@@ -253,6 +274,11 @@ pub struct CapabilityHit {
     pub authorized: bool,
     /// Implemented AND exercised by a contract test.
     pub verified: bool,
+    /// TASK-826: whether the consulted session's supplied
+    /// granted set holds `required_permission`. Always
+    /// `false` when the query supplied no permission axis.
+    #[serde(default)]
+    pub permission_granted: bool,
 }
 
 impl From<&CapabilityPassport> for CapabilityHit {
@@ -269,6 +295,18 @@ impl From<&CapabilityPassport> for CapabilityHit {
             implemented: passport.implemented,
             authorized: passport.authorized,
             verified: passport.verified,
+            permission_granted: false,
+        }
+    }
+}
+
+impl CapabilityHit {
+    /// Hit for one consulted passport (TASK-826): the passport
+    /// verbatim plus the consulted session's permission verdict.
+    fn from_consulted(consulted: &ConsultedCapability<'_>) -> Self {
+        Self {
+            permission_granted: consulted.permission_granted,
+            ..Self::from(consulted.passport)
         }
     }
 }
@@ -296,6 +334,13 @@ pub struct DiscoveryResult {
     pub scene_id: String,
     /// Source scene name.
     pub scene_name: String,
+    /// Document revision the context was resolved against
+    /// (TASK-826): the revision a client cites as
+    /// `expected_revision` when it edits from this context.
+    /// A stale selection fails the whole query before this
+    /// revision is delivered, so context never arrives
+    /// pre-expired.
+    pub revision: String,
     /// Target kinds present in the resolved context
     /// selection (empty when the query has no selection).
     pub context_target_kinds: Vec<String>,
@@ -655,27 +700,40 @@ fn discover_design_refs(
 }
 
 /// Phase 4 of [`discover`]: capability hits for the query
-/// context, from the derived passports only. The surface
-/// step is the inventory's own pure projection
-/// (`passports_on_surface`, TASK-714); this phase adds only
-/// the query's verified/availability selectors, preserving
-/// inventory order throughout.
+/// context, from the derived passports only, through the
+/// inventory's own pre-context consultation
+/// (`consult_capabilities`, TASK-826): operation, destination
+/// (surface) and granted-permission axes filter BEFORE any
+/// hit is delivered, with every exclusion named by its typed
+/// cause. This phase adds only the query's verified selector
+/// on top, preserving inventory order throughout. The
+/// selection axis runs earlier: selection resolution above
+/// fails typed on stale refs, so no context — capabilities
+/// included — is delivered for a stale selection.
 fn discover_capability_hits(
     query: &DiscoveryQuery,
     passports: &[CapabilityPassport],
-) -> Vec<CapabilityHit> {
-    let projected: Vec<&CapabilityPassport> = match query.surface {
-        Some(surface) => passports_on_surface(passports, surface),
-        None => passports.iter().collect(),
-    };
-    projected
-        .into_iter()
-        .filter(|p| {
-            (!query.only_verified || p.verified)
-                && (query.include_unavailable || (p.implemented && p.authorized))
-        })
-        .map(CapabilityHit::from)
-        .collect()
+) -> (Vec<CapabilityHit>, Vec<(&'static str, CapabilityAbsence)>) {
+    let granted: Option<Vec<&str>> = query
+        .granted_permissions
+        .as_ref()
+        .map(|permissions| permissions.iter().map(String::as_str).collect());
+    let consultation = consult_capabilities(
+        passports,
+        &CapabilityConsultationRequest {
+            operation: query.operation.as_deref(),
+            surface: query.surface,
+            granted_permissions: granted.as_deref(),
+            include_unavailable: query.include_unavailable,
+        },
+    );
+    let hits = consultation
+        .offered
+        .iter()
+        .filter(|consulted| !query.only_verified || consulted.passport.verified)
+        .map(CapabilityHit::from_consulted)
+        .collect();
+    (hits, consultation.excluded)
 }
 
 /// Assemble flat hits into families (TASK-714): first
@@ -700,29 +758,31 @@ fn assemble_capability_families(hits: &[CapabilityHit]) -> Vec<CapabilityFamily>
     families
 }
 
-/// Absence note for the capability projection (TASK-714 AC2):
-/// counts, per typed absence cause
-/// (`editor_protocol::inventory::capability_absence`), the
-/// passports the query's surface/availability selectors left
-/// out — so an absent capability is explained, never silently
-/// dropped. Only emitted when something was actually excluded
-/// and unavailable capabilities were not requested (when they
-/// are, every absence is listed as a hit with its flags).
+/// Absence note for the capability projection (TASK-714 AC2,
+/// TASK-826): counts, per typed absence cause, the passports
+/// the consultation left out — so an absent capability is
+/// explained, never silently dropped. Operation-mismatch
+/// exclusions are the caller's own requested filter, not an
+/// absence, and are not counted here. Only emitted when
+/// something was actually excluded and unavailable
+/// capabilities were not requested (when they are, every
+/// absence is listed as a hit with its flags).
 fn capability_absence_note(
     query: &DiscoveryQuery,
-    passports: &[CapabilityPassport],
+    excluded: &[(&'static str, CapabilityAbsence)],
     offered: usize,
 ) -> Option<String> {
     if query.include_unavailable {
         return None;
     }
     let mut counts: Vec<(CapabilityAbsence, usize)> = Vec::new();
-    for passport in passports {
-        if let Some(absence) = capability_absence(Some(passport), query.surface) {
-            match counts.iter_mut().find(|(cause, _)| *cause == absence) {
-                Some((_, count)) => *count += 1,
-                None => counts.push((absence, 1)),
-            }
+    for (_, absence) in excluded {
+        if *absence == CapabilityAbsence::OperationMismatch {
+            continue;
+        }
+        match counts.iter_mut().find(|(cause, _)| cause == absence) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((*absence, 1)),
         }
     }
     if counts.is_empty() {
@@ -808,13 +868,17 @@ pub fn discover(
     }
 
     // Capabilities for the context: derived passports only,
-    // filtered by the query's surface/verification/availability
-    // selectors — no parallel catalog, no invented relevance.
-    // The exclusions are declared by typed absence cause
+    // through the pre-context consultation (operation /
+    // destination / permission axes, TASK-826) plus the
+    // query's verification selector — no parallel catalog, no
+    // invented relevance. The selection axis already ran
+    // above: a stale selection failed the whole query typed,
+    // so no capability context is delivered for it. The
+    // exclusions are declared by typed absence cause
     // (TASK-714), and the match set is assembled by family
     // over the full pre-pagination hits.
-    let hits = discover_capability_hits(query, passports);
-    if let Some(note) = capability_absence_note(query, passports, hits.len()) {
+    let (hits, excluded) = discover_capability_hits(query, passports);
+    if let Some(note) = capability_absence_note(query, &excluded, hits.len()) {
         notes.push(note);
     }
     let capability_families = assemble_capability_families(&hits);
@@ -825,6 +889,7 @@ pub fn discover(
     Ok(DiscoveryResult {
         scene_id: doc.scene_id.clone(),
         scene_name: doc.name.clone(),
+        revision: document_revision(doc),
         context_target_kinds,
         total_refs: refs.len(),
         refs: refs_page,
@@ -2347,6 +2412,7 @@ mod tests {
         let golden = r##"{
   "scene_id": "main",
   "scene_name": "main",
+  "revision": "b15c0b2e1605a1167815fabde97dbbc5c14311886014253164f1a74dbd75edac",
   "context_target_kinds": [],
   "total_refs": 0,
   "refs": [],
@@ -2367,7 +2433,8 @@ mod tests {
       "evidence": "pass",
       "implemented": true,
       "authorized": true,
-      "verified": true
+      "verified": true,
+      "permission_granted": false
     },
     {
       "id": "scene.get",
@@ -2386,7 +2453,8 @@ mod tests {
       "evidence": "pass",
       "implemented": true,
       "authorized": true,
-      "verified": true
+      "verified": true,
+      "permission_granted": false
     }
   ],
   "capability_families": [
@@ -2408,7 +2476,8 @@ mod tests {
           "evidence": "pass",
           "implemented": true,
           "authorized": true,
-          "verified": true
+          "verified": true,
+          "permission_granted": false
         },
         {
           "id": "scene.get",
@@ -2427,7 +2496,8 @@ mod tests {
           "evidence": "pass",
           "implemented": true,
           "authorized": true,
-          "verified": true
+          "verified": true,
+          "permission_granted": false
         }
       ]
     }
@@ -2732,6 +2802,86 @@ mod tests {
         };
         let err = discover(&doc, None, &empty_design_ctx(), &query, &passports())
             .expect_err("stale context must fail");
+        assert_eq!(err.code().as_str(), "revision_conflict");
+    }
+
+    /// TASK-826 AC4: the consultation filters by operation and
+    /// granted permission before context delivery, and the
+    /// result carries the document revision the context was
+    /// resolved against. Without the write grant the requested
+    /// operation is not offered (the absence note names the
+    /// permission cause); with it, the hit reads
+    /// `permission_granted`. No image/trace payload rides the
+    /// consultation result — media loads on demand only.
+    #[test]
+    fn consultation_filters_operation_permission_and_carries_revision() {
+        let doc = doc();
+        let selection = Selection::single(SemanticRef::for_entity(&doc, StableId::new("hero")));
+        let base = DiscoveryQuery {
+            selection: Some(selection),
+            surface: Some(CapabilitySurface::Cli),
+            operation: Some("component.set_field".to_string()),
+            granted_permissions: Some(vec!["project.read".to_string()]),
+            ..DiscoveryQuery::default()
+        };
+        let denied = discover(&doc, None, &empty_design_ctx(), &base, &passports())
+            .expect("read-only consultation");
+        assert_eq!(denied.total_capabilities, 0, "write op must not be offered");
+        assert!(
+            denied
+                .notes
+                .iter()
+                .any(|note| note.contains("permission-not-granted=")),
+            "absence note must name the permission cause: {:?}",
+            denied.notes
+        );
+        assert_eq!(denied.revision, document_revision(&doc));
+        let rendered = serde_json::to_string(&denied).expect("result serializes");
+        assert!(
+            !rendered.contains("image") && !rendered.contains("trace"),
+            "consultation context carries no media payload: {rendered}"
+        );
+
+        let mut granted_query = base.clone();
+        granted_query.granted_permissions = Some(vec![
+            "project.read".to_string(),
+            "project.external-write".to_string(),
+        ]);
+        let allowed = discover(
+            &doc,
+            None,
+            &empty_design_ctx(),
+            &granted_query,
+            &passports(),
+        )
+        .expect("granted consultation");
+        assert_eq!(allowed.total_capabilities, 1);
+        assert_eq!(allowed.capabilities[0].id, "component.set_field");
+        assert!(allowed.capabilities[0].permission_granted);
+        assert_eq!(allowed.revision, document_revision(&doc));
+    }
+
+    /// TASK-826 AC4 (selection axis): a stale selection fails
+    /// the query typed BEFORE any capability context is
+    /// delivered — even when the operation/permission axes
+    /// would have offered the operation.
+    #[test]
+    fn stale_selection_never_delivers_consulted_context() {
+        let mut doc = doc();
+        let selection = Selection::single(SemanticRef::for_entity(&doc, StableId::new("hero")));
+        doc.entities[0].name = "Moved".to_string();
+        let query = DiscoveryQuery {
+            selection: Some(selection),
+            surface: Some(CapabilitySurface::Cli),
+            operation: Some("component.set_field".to_string()),
+            granted_permissions: Some(vec![
+                "project.read".to_string(),
+                "project.external-write".to_string(),
+            ]),
+            ..DiscoveryQuery::default()
+        };
+        let err = discover(&doc, None, &empty_design_ctx(), &query, &passports())
+            .expect_err("stale selection must fail before consultation");
         assert_eq!(err.code().as_str(), "revision_conflict");
     }
 

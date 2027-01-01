@@ -9,9 +9,10 @@
 //! the canonical inventory.
 
 use editor_protocol::{
-    CAPABILITIES, CapabilitySurface, CheckedEffect, CheckedOutcome, EvidenceStatus,
-    SessionAvailability, channel_coverage_errors, channel_view, derived_codemode_tools,
-    derived_mcp_tools, derived_webmcp_tools, passport_by_id, passports, validate_passports,
+    CAPABILITIES, CapabilityAbsence, CapabilityConsultationRequest, CapabilitySurface,
+    CheckedEffect, CheckedOutcome, EvidenceStatus, SessionAvailability, channel_coverage_errors,
+    channel_view, consult_capabilities, derived_codemode_tools, derived_mcp_tools,
+    derived_webmcp_tools, passport_by_id, passports, validate_passports,
 };
 
 #[test]
@@ -143,7 +144,7 @@ fn passport_evidence_derives_from_predicates() {
     // `SoundRecipe::export` / `audio-render` dispatch as the
     // inventoried contract (no new domain operation; host-delivered,
     // no WebMcp surface).
-        // TASK-802 adds `localization.apply_batch` (137): the bilingual
+    // TASK-802 adds `localization.apply_batch` (137): the bilingual
     // batch verb over the existing LocalizationService operation
     // (host-delivered, no WebMcp surface).
     // TASK-804 adds `world.generate` (138): the existing seeded
@@ -586,5 +587,169 @@ fn physics_simplify_rebake_webmcp_is_host_delivery_not_run() {
     assert!(
         view.last_effect.is_none(),
         "no WebMCP checked effect exists"
+    );
+}
+
+/// TASK-826 AC4: the pre-context consultation filters by
+/// operation (exact id or family), destination (surface) and
+/// granted permission BEFORE any context is delivered. A
+/// permission the session does not hold excludes the operation
+/// with a typed cause; the positive control (same request with
+/// the grant supplied) offers it with `permission_granted`.
+/// Selection is the caller's axis: discovery resolves it (typed
+/// failure on stale refs) before consulting, so a stale
+/// selection never reaches this filter (pinned in discovery).
+#[test]
+fn consultation_filters_by_operation_destination_and_permission() {
+    let derived = passports();
+    let read_only = CapabilityConsultationRequest {
+        operation: Some("component.set_field"),
+        surface: Some(CapabilitySurface::Mcp),
+        granted_permissions: Some(&["project.read"]),
+        include_unavailable: false,
+    };
+    let denied = consult_capabilities(&derived, &read_only);
+    assert!(
+        denied.offered.is_empty(),
+        "operation without its permission must not be offered: {:?}",
+        denied
+            .offered
+            .iter()
+            .map(|c| c.passport.id)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        denied.excluded.contains(&(
+            "component.set_field",
+            CapabilityAbsence::PermissionNotGranted
+        )),
+        "exclusion must name the missing permission: {:?}",
+        denied.excluded
+    );
+
+    // Positive control: the same operation with its grant.
+    let granted = CapabilityConsultationRequest {
+        granted_permissions: Some(&["project.read", "project.external-write"]),
+        ..read_only
+    };
+    let allowed = consult_capabilities(&derived, &granted);
+    assert_eq!(allowed.offered.len(), 1, "exactly the requested operation");
+    let consulted = &allowed.offered[0];
+    assert_eq!(consulted.passport.id, "component.set_field");
+    assert!(consulted.permission_granted);
+    let view = consulted.channel_view(Some(CapabilitySurface::Mcp), true, None);
+    assert!(view.permission_granted, "grant must reach the channel view");
+    assert_eq!(view.last_effect_outcome(), CheckedOutcome::NotRun);
+
+    // Destination axis: the same granted operation is absent on
+    // a surface its passport does not declare (scene.open has
+    // no MCP surface), with the typed not-on-surface cause via
+    // the MCP-not-applicable exception.
+    let wrong_destination = consult_capabilities(
+        &derived,
+        &CapabilityConsultationRequest {
+            operation: Some("scene.open"),
+            surface: Some(CapabilitySurface::Mcp),
+            granted_permissions: Some(&["project.read"]),
+            include_unavailable: false,
+        },
+    );
+    assert!(wrong_destination.offered.is_empty());
+    assert!(
+        wrong_destination
+            .excluded
+            .contains(&("scene.open", CapabilityAbsence::McpNotApplicable)),
+        "destination exclusion must be named: {:?}",
+        wrong_destination.excluded
+    );
+
+    // Family axis: `entity` offers the entity family only, and
+    // an unknown operation offers nothing (every passport
+    // excluded as operation-mismatch, never silently broadened).
+    let family = consult_capabilities(
+        &derived,
+        &CapabilityConsultationRequest {
+            operation: Some("entity"),
+            surface: Some(CapabilitySurface::Cli),
+            granted_permissions: None,
+            include_unavailable: false,
+        },
+    );
+    assert!(
+        !family.offered.is_empty()
+            && family
+                .offered
+                .iter()
+                .all(|c| c.passport.id.starts_with("entity.")),
+        "family consultation must offer only entity.*: {:?}",
+        family
+            .offered
+            .iter()
+            .map(|c| c.passport.id)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        family.offered.iter().all(|c| !c.permission_granted),
+        "no granted axis supplied: nothing is granted"
+    );
+    let unknown = consult_capabilities(
+        &derived,
+        &CapabilityConsultationRequest {
+            operation: Some("nope.unknown"),
+            surface: None,
+            granted_permissions: None,
+            include_unavailable: true,
+        },
+    );
+    assert!(
+        unknown.offered.is_empty(),
+        "unknown operation must offer nothing even with include_unavailable"
+    );
+    assert_eq!(unknown.excluded.len(), CAPABILITIES.len());
+    assert!(
+        unknown
+            .excluded
+            .iter()
+            .all(|(_, cause)| *cause == CapabilityAbsence::OperationMismatch)
+    );
+}
+
+/// TASK-826 AC4 (permission axis, unavailable listing): with
+/// `include_unavailable`, a permission-denied operation is
+/// listed with `permission_granted == false` instead of being
+/// silently dropped — the caller sees what it may not use and
+/// why (the excluded list carries the cause when not listed).
+#[test]
+fn consultation_lists_permission_denied_when_unavailable_requested() {
+    let derived = passports();
+    let listed = consult_capabilities(
+        &derived,
+        &CapabilityConsultationRequest {
+            operation: Some("component.set_field"),
+            surface: Some(CapabilitySurface::Cli),
+            granted_permissions: Some(&["project.read"]),
+            include_unavailable: true,
+        },
+    );
+    assert_eq!(listed.offered.len(), 1);
+    assert_eq!(listed.offered[0].passport.id, "component.set_field");
+    assert!(
+        !listed.offered[0].permission_granted,
+        "listed-denied must read permission_granted=false"
+    );
+    assert!(
+        !listed
+            .excluded
+            .iter()
+            .any(|(id, _)| *id == "component.set_field"),
+        "the denied op is listed, not excluded, when unavailable are requested"
+    );
+    assert!(
+        listed
+            .excluded
+            .iter()
+            .all(|(_, cause)| *cause == CapabilityAbsence::OperationMismatch),
+        "everything else is outside the requested operation: {:?}",
+        listed.excluded
     );
 }
