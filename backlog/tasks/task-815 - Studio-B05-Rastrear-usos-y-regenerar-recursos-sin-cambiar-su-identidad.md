@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
-updated_date: '2027-01-02T02:29:44Z'
+updated_date: '2027-01-02T02:51:49Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -74,6 +74,14 @@ created: 2027-01-02T02:29:44Z
 ---
 
 Claim lote R07 UI-S12: implementador en worktree /var/tmp/mcode-815 rama mcode/task-815 base origin/main a32c41c. Reserva B05: crates/editor-application/src/reimport.rs (rastreo de usos referencia->recurso, apertura Sprite/Atlas desde el uso, regeneracion sin cambio de identidad, negativos con referencia colgante) + tests focales. NO tocar studio_ui.rs/studio.rs salvo consumo minimo, ni atlas/sprite de produccion (lane 820 en paralelo). Sin cierre (assessment pendiente); pata de ventana native-studio queda obligacion pendiente declarada, nunca PASS. Builds bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-815-tmpdir.
+
+---
+
+created: 2027-01-02T02:51:49Z
+
+---
+
+Evidencia lote R07 UI-S12 (servicio, sin cierre; assessment pendiente). Commits: claim b69a38e + feat 266d636 sobre origin/main a32c41c, rama mcode/task-815, worktree /var/tmp/mcode-815. Unico fichero de codigo: crates/editor-application/src/reimport.rs (reserva B05); studio.rs/studio_ui.rs intactos. Diseno: open_source_from_use rankeado (Sprite2D.asset > AtlasRef/atlas > TextureRef.path > resto; el decoy scripts/ai.json de Stanley ya no gana por orden de declaracion) + SourceSpace{Sprite,Atlas} + campos component_type_id/field_path/space/dangling/clip_name/atlas_path/atlas_catalog_asset_id; el clip Correr vinculado conduce al atlas de ejemplo movimiento.png (id_atlas). Nuevo trace_resource_uses (recurso->usos con posicion e identidad, ordenado) para la vuelta. Nuevo regenerate_from_use: resuelve el uso, rehusa DanglingReference (path fuera de catalogo) y ResourceMismatch (sidecar de otro recurso) antes de escribir, commit checked y devuelve opened/reopened/stale/undo; identidad (catalog id + path) intacta por construccion. Tests nuevos (4): b05_ui_s12_stanley_sprite_and_example_atlas_open_and_return (sprite+atlas, player (-270,-116) recuperado, bytes intactos, variante sin clip sin atlas), b05_ui_s12_atlas_only_reference_opens_atlas_space, b05_ui_s12_regeneration_from_use_preserves_identity_and_traces_uses (stale solo frame:0, 2 usos), b05_ui_s12_dangling_reference_named_regeneration_refuses (ghost.png + mismatch + UnknownAsset x2, cero escrituras). Verificacion (bld rust, TMPDIR=/var/tmp/mcode-815-tmpdir, CARGO_TARGET_DIR=$PWD/target): b05 13/13, editor-application lib 240 passed +1 ignored, editor-model catalog 5/5, cargo check editor-bevy OK, rustfmt limpio en reimport.rs; clippy en lineas nuevas 0 (error preexistente never_loop en editor-model ajeno, diff lo prueba). NOT_RUN declarado, nunca PASS: pata de ventana native-studio (gesto Wayland + boton en inspector) = obligacion UI-S12 pendiente; hueco UI exacto: boton en InspectorPanel (studio_ui.rs) que llame open_source_from_use con la seleccion y navegue ActiveSpace=SpriteAtlas guardando entity_id+posicion para volver; AC5 sigue abierto por esa fila. Riesgo lane 820: comparte espacio SpriteAtlas; mi enum SourceSpace mapea 1:1 a ese espacio, sin tocar atlas/sprite de produccion.
 
 ---
 <!-- COMMENTS:END -->
