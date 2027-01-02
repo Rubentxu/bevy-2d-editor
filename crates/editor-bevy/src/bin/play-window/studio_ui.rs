@@ -887,13 +887,6 @@ pub(super) struct InputRes<'w> {
     // and fit keep flowing through dispatch. Optional so twin
     // apps that never registered the plugin stay inert.
     view: Option<ResMut<'w, super::super::room_camera::EditorViewState>>,
-    // TASK-818 (UI-C09/C10) union: wheel events and the
-    // frame-transient pan/sidecar locals ride this bundled
-    // SystemParam (SpriteRes/AnimRes/RigRes pattern above) so
-    // the TASK-815+818 union adds no bare `input` parameters.
-    wheels: MessageReader<'w, bevy::input::mouse::MouseWheel>,
-    pan_anchor: Local<'w, Option<Vec2>>,
-    persist: Local<'w, ViewPersistCache>,
 }
 
 // TASK-820 (space 2) canvas query, aliased for readability
@@ -1041,6 +1034,7 @@ pub(super) fn input(
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    mut wheels: MessageReader<bevy::input::mouse::MouseWheel>,
     mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
@@ -1053,6 +1047,11 @@ pub(super) fn input(
     sprite_res: SpriteRes<'_, '_>,
     mut anim_res: AnimRes<'_, '_>,
     mut rig_res: RigRes<'_, '_>,
+    // TASK-818 (UI-C09/C08): frame-transient locals — the last
+    // cursor pixel of an active middle-button pan, and the
+    // sidecar snapshot defined above.
+    mut pan_anchor: Local<Option<Vec2>>,
+    mut persist: Local<ViewPersistCache>,
 ) {
     let InputRes {
         mut s,
@@ -1063,9 +1062,6 @@ pub(super) fn input(
         identity,
         mut source_return,
         mut view,
-        mut wheels,
-        mut pan_anchor,
-        mut persist,
     } = res;
     // TASK-818 (UI-C08): sidecar poll, deliberately before
     // every early return below (Playing, other spaces, field
