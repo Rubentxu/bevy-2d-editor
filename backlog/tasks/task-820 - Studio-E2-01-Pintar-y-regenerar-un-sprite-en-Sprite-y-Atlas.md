@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-02T03:03:53Z'
+updated_date: '2027-01-02T03:06:24Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -120,6 +120,14 @@ Live window PASS legs (podman localhost/mcode-live, Xvfb :99 1280x800, never hos
 NOT_RUN / gaps (AC5 stays open; never counted PASS): UI-T01 clip explorer 17 clips NOT_RUN (info line shows doc tags only; atlas manifest/clip wiring pending); UI-T02 wrap cell strip NOT_RUN (prev/next + counter only, no absolute atlas index); UI-T04 atlas crop/use inspector NOT_RUN; UI-T05 swatch-click live leg NOT_RUN (tint/border logic in input loop, keyboard paint verified); UI-T07 eraser live leg NOT_RUN (wired, domain-tested); UI-T08 eye-toggle live leg NOT_RUN (wired); UI-T09 Escena representation refresh NOT_RUN (canvas/sidecar/PNG disk PASS; loader texture cache/B04 lane may show stale sprite until reload); REF-ASE-03 fill, REF-ASE-07 symmetry, REF-ASE-08 tags UI, REF-ASE-12 selection UI, REF-ASE-06 dup/move, REF-ASE-05 opacity NOT_RUN in this panel (domain/service legs pre-existing); F-key fit not bound in space 2 (zoom buttons/keys instead); brush fixed 1px; multi-frame sheet rewrite NOT_RUN (frame PNG beside sidecar; sheet repack is TASK-821); literal 160x128 celda-24/25 fixture NOT_RUN (64x48 live fixture).
 
 Merge risks: 817b (studio_ui.rs setup/input regions overlap my 10 hunks; module file disjoint - keep both registrations and my arm before the generic space return on rebase); 822/824 add sibling modules studio_spaces/* with analogous arms beside mine (names are module-scoped, no collision expected). Revert: git revert eb774b4 ffea381 9f36618. Tmpdirs: /var/tmp/mcode-820 (worktree+target), /var/tmp/mcode-820-tmpdir (TMPDIR, capturas820, proyecto820, drive820.sh; podman needed :z relabels on glibc/tmpdir mounts and absolute worktree binary path).
+
+---
+
+created: 2027-01-02T03:06:24Z
+
+---
+
+Addendum: 817b landed on origin/main (ffb9fa6) during this lane; branch rebased cleanly onto it (no conflicts; merge-tree preview clean). Final candidate hashes: 97f77fb claim, b4f6007 feat, 0b6ed26 refactor, 906c327 evidence (pre-rebase SHAs in the evidence comment above were 9f36618/ffea381/eb774b4/eab1cbd). Post-rebase: bin suite 105/105 (817b +3 tests included, mine unchanged 8/8); diff vs origin/main = 3 files (backlog, new sprite_atlas.rs, studio_ui.rs +123-4 in 10 bounded hunks). Post-rebase live run (tag 820rb, fixture reset): capturas820/820rb-regenerado.png viewed - panel renders with 817b DejaVu font, Regenerado status revision ec77189cda/pixeles c1b9f2fa76 identical to pre-rebase run, disk retouch (0,0)(1,0) magenta + base intact + PNG magic. No push, no close.
 
 ---
 <!-- COMMENTS:END -->
