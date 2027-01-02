@@ -1,11 +1,11 @@
 ---
 id: TASK-824
 title: Studio E4-01 | Editar la pose del guardián mediante RigService
-status: To Do
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
-updated_date: '2027-01-01T22:23:39Z'
+updated_date: '2027-01-02T03:09:21Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -94,6 +94,15 @@ Integración técnica: RigService probado fuera de ventana; sin pestaña Rigging
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-824", "obligations": [{"id": "UI-R01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R15", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+author: mcode-goal
+created: 2027-01-02T03:09:21Z
+
+---
+
+Claim mcode-824 R07 (worktree /var/tmp/mcode-824, rama mcode/task-824, base origin/main ffb9fa6). Reserva lane espacio 4 Rigging: modulo NUEVO crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (panel+tests) + registro minimo en studio_ui.rs (decl, recurso RiggingState en setup, brazo input/tools). Solo consumo de RigService/RigOp/dominio rig_studio; prohibidos studio.rs, room_camera.rs, dominio rig/bone_clip salvo consumo, sprite_atlas.rs, animation.rs y otros worktrees. Sin push ni cierre: aceptacion native-studio (UI-R01..R15, AC6) pendiente de verificacion independiente.
 
 ---
 <!-- COMMENTS:END -->
