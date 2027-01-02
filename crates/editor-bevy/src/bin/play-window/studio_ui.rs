@@ -558,6 +558,24 @@ pub(super) struct InputRes<'w> {
     identity: Option<Res<'w, PlayerIdentity>>,
 }
 
+// One query for tools and space tabs: both mutate
+// `BackgroundColor`, so separate queries would conflict
+// (B0001). An entity carries at most one of the markers.
+// Aliased so the `input` signature stays readable
+// (clippy::type_complexity).
+type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f> = Query<
+    'w,
+    's,
+    (
+        Option<&'a Tool>,
+        Option<&'b SpaceTab>,
+        Option<&'c sprite_atlas::Button>,
+        Option<&'d mut BorderColor>,
+        &'e Hovered,
+        &'f mut BackgroundColor,
+    ),
+>;
+
 // TASK-818 adds typed-text + panel-hover params (9 total):
 // the input arbitration reads/writes them in one pass.
 #[allow(clippy::too_many_arguments)]
@@ -566,17 +584,7 @@ pub(super) fn input(
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    // One query for tools and space tabs: both mutate
-    // `BackgroundColor`, so separate queries would conflict
-    // (B0001). An entity carries at most one of the markers.
-    mut tools: Query<(
-        Option<&Tool>,
-        Option<&SpaceTab>,
-        Option<&sprite_atlas::Button>,
-        Option<&mut BorderColor>,
-        &Hovered,
-        &mut BackgroundColor,
-    )>,
+    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
