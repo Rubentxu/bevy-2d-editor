@@ -11,7 +11,14 @@
 //!
 //! Editing model: a [`SpriteSession`] over the selected
 //! resource's sidecar (`<stem>.sprite.json`, the `sprite_cli`
-//! convention) is the panel's working truth. Pointer strokes
+//! convention) is the panel's working truth. A resource that
+//! only carries the import provenance sidecar
+//! (`<file>.png.meta.json`, no `.sprite.json` yet — shipped
+//! projects like Islas) loads as an in-memory derived import
+//! of the bare PNG: the canvas shows the PNG, nothing is
+//! written on load, and only an explicit Regenerate
+//! materializes the `<stem>.sprite.json` beside it (the
+//! status line says so) through the same guarded service. Pointer strokes
 //! preview through `preview_stroke` and commit as ONE history
 //! entry on release inside the canvas (release outside cancels
 //! with no document/history change — the native twin of the web
@@ -34,13 +41,15 @@ use editor_application::atlas_repack::{
     redo_atlas_repack, undo_atlas_repack,
 };
 use editor_application::sprite_cli::{
-    SpriteRegenerateRequest, load_sprite_sidecar, regenerate_sprite_frame,
+    SpriteRegenerateRequest, import_sprite_sheet_file, load_sprite_sidecar,
+    regenerate_sprite_frame, save_sprite_sidecar,
 };
 use editor_model::animation_clip::ANIMATION_CLIPS_KEY;
 use editor_model::atlas::ATLAS_STUDIO_KEY;
 use editor_model::document::SceneDocument;
 use editor_model::sprite::{
-    BrushSpec, RgbaPixel, SpriteDocument, SpriteOp, SpriteSession, sprite_revision,
+    BrushSpec, DEFAULT_SPRITE_FPS, RgbaPixel, SpriteDocument, SpriteOp, SpriteSession,
+    sprite_revision,
 };
 use std::path::{Path, PathBuf};
 
@@ -134,6 +143,16 @@ pub(in super::super) struct State {
     base_revision: String,
     loaded_key: Option<String>,
     sidecar: PathBuf,
+    /// `<png>.meta.json` provenance sidecar of the loaded PNG
+    /// (empty until a resource with one is resolved).
+    meta_path: PathBuf,
+    /// True while the loaded source is a bare PNG whose only
+    /// sidecar on disk is `<png>.meta.json` (no `.sprite.json`
+    /// yet): the session is an in-memory derived import,
+    /// nothing has been written, and the first explicit
+    /// Regenerate materializes the `.sprite.json` (its status
+    /// line says so). False for authored sidecars.
+    meta_only: bool,
     png: PathBuf,
     asset_ref: String,
     derived_only: bool,
@@ -345,13 +364,26 @@ fn display_pixels(flat: &[RgbaPixel], w: u32, h: u32, cursor: Option<(u32, u32)>
     out
 }
 
+/// Import-provenance sidecar of a PNG: `<png>.meta.json`
+/// (the full file name plus `.meta.json`, e.g. `stanley.png`
+/// -> `stanley.png.meta.json`; same site as `reimport`'s
+/// `<resource>.meta.json`).
+fn meta_path_for(png: &Path) -> PathBuf {
+    let mut name = png.as_os_str().to_owned();
+    name.push(".meta.json");
+    PathBuf::from(name)
+}
+
 /// Resolve the selected entity's asset reference to its PNG and
 /// sidecar paths inside the project. Scene assets live under
 /// `resources/` in shipped projects (the loader's convention);
 /// a project-relative path with directories works too. The
-/// first candidate whose sidecar exists wins; otherwise the
-/// `resources/` candidate is reported so errors name the exact
-/// expected source path (AC3).
+/// first candidate whose authored sidecar
+/// (`<stem>.sprite.json`) exists wins; failing that, the first
+/// candidate whose PNG exists beside its provenance sidecar
+/// (`<png>.meta.json`) wins (the meta-only load in
+/// `sync_load`); otherwise the `resources/` candidate is
+/// reported so errors name the exact expected source path (AC3).
 fn resolve_asset(project_dir: &Path, asset_ref: &str) -> (PathBuf, PathBuf) {
     let rel = Path::new(asset_ref);
     let mut candidates = vec![
@@ -365,6 +397,14 @@ fn resolve_asset(project_dir: &Path, asset_ref: &str) -> (PathBuf, PathBuf) {
         let sidecar = editor_application::sprite_cli::default_sidecar_path(png);
         if sidecar.exists() {
             return (png.clone(), sidecar);
+        }
+    }
+    for png in &candidates {
+        if png.exists() && meta_path_for(png).exists() {
+            return (
+                png.clone(),
+                editor_application::sprite_cli::default_sidecar_path(png),
+            );
         }
     }
     let png = candidates.into_iter().next().unwrap();
@@ -408,6 +448,24 @@ fn set_status(state: &mut State, msg: impl Into<String>, error: bool) {
     state.has_error = error;
 }
 
+/// Install a freshly loaded document as the panel base +
+/// session (common to the authored-sidecar and meta-only
+/// import paths in `sync_load`).
+fn adopt_loaded_doc(state: &mut State, doc: SpriteDocument) {
+    state.derived_only = doc.derived_only;
+    state.base_revision = sprite_revision(&doc);
+    state.base = Some(doc.clone());
+    state.frame = 0;
+    state.layer = doc
+        .frames
+        .first()
+        .map_or(0, |f| f.layers.len().saturating_sub(1));
+    state.cursor = (0, 0);
+    state.zoom_idx = fit_zoom_idx(doc.width, doc.height);
+    state.uploaded_size = (0, 0);
+    state.session = Some(SpriteSession::new(doc));
+}
+
 /// Load (or clear) the session for the current selection.
 /// Returns true when the loaded source changed. A missing or
 /// broken sidecar names its path in the status and leaves any
@@ -429,6 +487,8 @@ fn sync_load(
     state.loaded_key = Some(key.clone());
     state.session = None;
     state.base = None;
+    state.meta_only = false;
+    state.meta_path.clear();
     state.image = None;
     state.stroke.clear();
     state.stroke_last = None;
@@ -452,23 +512,61 @@ fn sync_load(
     }
     let asset = asset_ref.unwrap();
     let (png, sidecar) = resolve_asset(project_dir, asset);
-    state.png = png;
+    let meta_path = meta_path_for(&png);
+    state.png = png.clone();
     state.sidecar = sidecar.clone();
+    state.meta_path = meta_path.clone();
     state.asset_ref = asset.to_owned();
+    // Meta-only convention (TASK-820 load fix; unlocks UI-S12
+    // of TASK-815): a PNG whose only sidecar is the import
+    // provenance `<png>.meta.json` (Islas/stanley) has no
+    // authored `.sprite.json` to load. Import the bare PNG in
+    // memory as a derived single-frame document (the
+    // `sprite_cli` sheet import, `derived_only` by
+    // construction): the canvas shows the PNG, the existing
+    // asset identity (entity asset ref + resolved PNG/meta
+    // paths) is conserved and nothing is invented or written
+    // — the `.sprite.json` appears only on an explicit
+    // Regenerate (see `regenerate`).
+    let meta_only = !sidecar.exists() && png.exists() && meta_path.exists();
+    if meta_only {
+        match import_sprite_sheet_file(&png, 1, 1, DEFAULT_SPRITE_FPS) {
+            Ok(doc) => {
+                state.meta_only = true;
+                adopt_loaded_doc(state, doc);
+                set_status(
+                    state,
+                    format!(
+                        "Fuente derivada cargada: {} con {} (sin {}): {}x{} de una hoja, sin capas autorales. Nada escrito al cargar; al regenerar se creara {} explicitamente.",
+                        png.display(),
+                        meta_path.display(),
+                        sidecar.display(),
+                        state.session.as_ref().unwrap().doc.width,
+                        state.session.as_ref().unwrap().doc.height,
+                        sidecar.display(),
+                    ),
+                    false,
+                );
+            }
+            Err(e) => {
+                set_status(
+                    state,
+                    format!(
+                        "Fuente sprite no editable en {} (meta {}): {} - el ultimo PNG valido queda intacto; la escena no se modifica.",
+                        png.display(),
+                        meta_path.display(),
+                        e,
+                    ),
+                    true,
+                );
+            }
+        }
+        state.dirty_display = true;
+        return;
+    }
     match load_sprite_sidecar(&sidecar) {
         Ok(doc) => {
-            state.derived_only = doc.derived_only;
-            state.base = Some(doc.clone());
-            state.base_revision = sprite_revision(&doc);
-            state.frame = 0;
-            state.layer = doc
-                .frames
-                .first()
-                .map_or(0, |f| f.layers.len().saturating_sub(1));
-            state.cursor = (0, 0);
-            state.zoom_idx = fit_zoom_idx(doc.width, doc.height);
-            state.uploaded_size = (0, 0);
-            state.session = Some(SpriteSession::new(doc));
+            adopt_loaded_doc(state, doc);
             let suffix = if state.derived_only {
                 " - derivado de hoja (sin capas autorales)"
             } else {
@@ -518,6 +616,25 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
         _ => return Err("Sin fuente sprite cargada: nada que regenerar.".to_owned()),
     };
     let ops = pending_ops(&base, &current)?;
+    // Meta-only source: the first explicit Regenerate creates
+    // the authored-convention sidecar (`<stem>.sprite.json`,
+    // the `default_sidecar_path` site every sprite_cli export
+    // uses) from the imported base, then the normal guarded
+    // service path rewrites the PNG+sidecar pair. Loading
+    // alone never writes it, and the success status line
+    // below names the created file — never silent.
+    let mut created_sidecar = false;
+    if state.meta_only && !state.sidecar.exists() {
+        save_sprite_sidecar(&base, &state.sidecar).map_err(|e| {
+            format!(
+                "Regenerar fallo: no se pudo crear el sidecar sprite {} desde la fuente derivada {}: {e} - PNG y meta quedan sin cambios.",
+                state.sidecar.display(),
+                state.meta_path.display()
+            )
+        })?;
+        state.meta_only = false;
+        created_sidecar = true;
+    }
     let export_frame = state.frame.min(current.frames.len().saturating_sub(1));
     let png_out = png_out_for(
         &state.sidecar,
@@ -538,6 +655,7 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
     // PNG describe exactly the same document (AC2 reopen leg).
     match load_sprite_sidecar(&state.sidecar) {
         Ok(doc) => {
+            state.meta_only = false;
             state.derived_only = doc.derived_only;
             state.base = Some(doc.clone());
             state.session = Some(SpriteSession::new(doc));
@@ -552,7 +670,7 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
     state.stroke_last = None;
     state.dirty_display = true;
     Ok(format!(
-        "Regenerado: {} - fotograma {} - {} op(s) - revision {}... - pixeles {}...{}{}",
+        "Regenerado: {} - fotograma {} - {} op(s) - revision {}... - pixeles {}...{}{}{}",
         outcome.png_path.display(),
         outcome.export_frame + 1,
         outcome.ops_applied,
@@ -562,6 +680,14 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
             " - fuente derivada (no autoral multicapa)"
         } else {
             ""
+        },
+        if created_sidecar {
+            format!(
+                " - sidecar sprite creado explicitamente en {}",
+                state.sidecar.display()
+            )
+        } else {
+            String::new()
         },
         if ops.is_empty() {
             " - sin cambios pendientes"
@@ -1988,6 +2114,171 @@ mod tests {
         assert!(err.contains("hero.sprite.json"), "{err}");
         assert_eq!(fs::read(&frame_png).unwrap(), good_png);
         assert_eq!(fs::read(&asset_png).unwrap(), b"OLD-SHEET");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── TASK-820 load fix: `.png.meta.json`-only projects ───
+    // (Islas/stanley: provenance sidecar, no `.sprite.json`).
+    // Load must show the PNG without inventing identity or
+    // writing files; the authored `.sprite.json` case keeps
+    // winning unchanged; no sidecar at all stays a named error.
+
+    /// Write a real sheet PNG beside its `.png.meta.json`
+    /// provenance sidecar and NO `.sprite.json`: exported
+    /// through `sprite_cli` (a genuine PNG), then the sprite
+    /// sidecar is removed and the meta sidecar written instead.
+    fn write_meta_only_asset(dir: &Path, stem: &str, w: u32, h: u32, pixels: &[RgbaPixel]) {
+        let mut doc = SpriteDocument::new(w, h, 10);
+        doc.frames[0].layers[0].pixels.copy_from_slice(pixels);
+        let png = dir.join(format!("resources/{stem}.png"));
+        let sidecar = dir.join(format!("resources/{stem}.sprite.json"));
+        editor_application::sprite_cli::export_sprite(&doc, &png, &sidecar).unwrap();
+        fs::remove_file(&sidecar).unwrap();
+        let png_len = fs::metadata(&png).unwrap().len();
+        fs::write(
+            dir.join(format!("resources/{stem}.png.meta.json")),
+            format!("{{\"mime_type\":\"image/png\",\"size_bytes\":{png_len}}}"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn load_meta_only_png_derived_without_writing() {
+        let dir = tmp_project("meta");
+        let pixels: Vec<RgbaPixel> = vec![
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 0, 128],
+            [0, 0, 0, 0],
+            [9, 8, 7, 255],
+        ];
+        write_meta_only_asset(&dir, "stanley", 3, 2, &pixels);
+        let png_before = fs::read(dir.join("resources/stanley.png")).unwrap();
+        let meta_before = fs::read(dir.join("resources/stanley.png.meta.json")).unwrap();
+        let mut st = State::default();
+        sync_load(&mut st, &dir, Some("player"), Some("stanley.png"));
+        assert!(st.session.is_some(), "status: {}", st.status);
+        assert!(!st.has_error, "{}", st.status);
+        assert!(st.meta_only && st.derived_only, "{}", st.status);
+        assert_eq!(st.asset_ref, "stanley.png");
+        assert_eq!(st.meta_path, dir.join("resources/stanley.png.meta.json"));
+        assert!(st.status.contains("stanley.png.meta.json"), "{}", st.status);
+        assert!(st.status.contains("stanley.sprite.json"), "{}", st.status);
+        let doc = &st.session.as_ref().unwrap().doc;
+        assert_eq!((doc.width, doc.height), (3, 2));
+        assert_eq!(doc.frames.len(), 1);
+        assert_eq!(doc.frames[0].layers.len(), 1);
+        assert_eq!(doc.flatten_frame(0).unwrap(), pixels);
+        // Load writes nothing: no invented sidecar, PNG/meta intact.
+        assert!(!dir.join("resources/stanley.sprite.json").exists());
+        assert_eq!(
+            fs::read(dir.join("resources/stanley.png")).unwrap(),
+            png_before
+        );
+        assert_eq!(
+            fs::read(dir.join("resources/stanley.png.meta.json")).unwrap(),
+            meta_before
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_sprite_json_wins_over_meta_sidecar() {
+        let dir = tmp_project("metaboth");
+        // Meta-only PNG first (3x2), then the authored sidecar
+        // (4x3, 2 frames) beside it: the authored source wins,
+        // exactly as before this fix.
+        write_meta_only_asset(&dir, "hero", 3, 2, &vec![[1, 2, 3, 255]; 6]);
+        save_sprite_sidecar(&make_doc(), &dir.join("resources/hero.sprite.json")).unwrap();
+        let mut st = State::default();
+        sync_load(&mut st, &dir, Some("p"), Some("hero.png"));
+        assert!(st.session.is_some(), "{}", st.status);
+        assert!(!st.meta_only && !st.derived_only, "{}", st.status);
+        let doc = &st.session.as_ref().unwrap().doc;
+        assert_eq!((doc.width, doc.height), (4, 3));
+        assert_eq!(doc.frames.len(), 2);
+        assert!(st.status.contains("Fuente cargada"), "{}", st.status);
+        assert!(st.status.contains("hero.sprite.json"), "{}", st.status);
+        assert!(!st.status.contains(".png.meta.json"), "{}", st.status);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_without_meta_or_sprite_names_path() {
+        let dir = tmp_project("metanone");
+        let mut st = State::default();
+        // Neither sidecar nor PNG: named error as today.
+        sync_load(&mut st, &dir, Some("q"), Some("ghost.png"));
+        assert!(st.session.is_none() && st.has_error, "{}", st.status);
+        assert!(st.status.contains("ghost.sprite.json"), "{}", st.status);
+        assert!(st.status.contains("no encontrada"), "{}", st.status);
+        // Meta present but PNG undecodable: named error naming
+        // the PNG, no session, and no sidecar invented.
+        fs::write(dir.join("resources/broken.png"), b"not a png").unwrap();
+        fs::write(
+            dir.join("resources/broken.png.meta.json"),
+            "{\"mime_type\":\"image/png\",\"size_bytes\":9}",
+        )
+        .unwrap();
+        sync_load(&mut st, &dir, Some("b"), Some("broken.png"));
+        assert!(st.session.is_none() && st.has_error, "{}", st.status);
+        assert!(st.status.contains("broken.png"), "{}", st.status);
+        assert!(!dir.join("resources/broken.sprite.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn regenerate_meta_only_creates_sprite_sidecar_explicitly() {
+        let dir = tmp_project("metaregen");
+        let pixels: Vec<RgbaPixel> = vec![[10, 20, 30, 255]; 6];
+        write_meta_only_asset(&dir, "stanley", 3, 2, &pixels);
+        let meta_before = fs::read(dir.join("resources/stanley.png.meta.json")).unwrap();
+        let mut st = State::default();
+        sync_load(&mut st, &dir, Some("player"), Some("stanley.png"));
+        assert!(st.session.is_some() && st.meta_only, "{}", st.status);
+        st.frame = 0;
+        st.layer = 0;
+        st.tool = Tool::Pencil;
+        st.color = [255, 0, 255, 255];
+        let d = dab(&st, 0, 0, 1, 1);
+        commit_dabs(&mut st, vec![d]).unwrap();
+        assert!(!dir.join("resources/stanley.sprite.json").exists());
+        let line = regenerate(&mut st, &dir).expect("regenerate");
+        assert!(line.contains("Regenerado"), "{line}");
+        assert!(
+            line.contains("sidecar sprite creado explicitamente en"),
+            "{line}"
+        );
+        assert!(line.contains("stanley.sprite.json"), "{line}");
+        assert!(!st.meta_only, "{line}");
+        // The created sidecar is the derived import + the paint;
+        // the single-frame PNG was rewritten in place to match.
+        let sidecar = dir.join("resources/stanley.sprite.json");
+        let back = load_sprite_sidecar(&sidecar).unwrap();
+        assert!(back.derived_only);
+        assert_eq!(back.flatten_frame(0).unwrap()[4], [255, 0, 255, 255]);
+        let imported = editor_application::sprite_cli::import_sprite_sheet_file(
+            &dir.join("resources/stanley.png"),
+            1,
+            1,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            imported.flatten_frame(0).unwrap(),
+            back.flatten_frame(0).unwrap()
+        );
+        // The provenance meta is not rewritten by regenerate;
+        // a second regenerate goes through the authored path
+        // and creates nothing new.
+        assert_eq!(
+            fs::read(dir.join("resources/stanley.png.meta.json")).unwrap(),
+            meta_before
+        );
+        let line2 = regenerate(&mut st, &dir).expect("second regenerate");
+        assert!(line2.contains("Regenerado"), "{line2}");
+        assert!(!line2.contains("creado explicitamente"), "{line2}");
         let _ = fs::remove_dir_all(&dir);
     }
 
