@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
-updated_date: '2027-01-02T02:29:37Z'
+updated_date: '2027-01-02T02:42:36Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -90,6 +90,14 @@ created: 2027-01-02T02:29:37Z
 ---
 
 Claim lote R07-B03 (mcode/task-813, base a32c41c, sin push ni cierre): reserva logica de historial/undo/revision en crates/editor-bevy/src/bin/play-window/studio.rs (secciones de historial, no borrador ya corregido por P0-A salvo consumo) y puente SDK de historial en editor-application si existe. Cerrado a studio_ui.rs (lane 817b), room_camera.rs, dominio atlas/sprites/rig (820-825) y loader (815). Objetivo: cerrar lo dispatch-verificable de UI-C15 (cancelar gesto = valor inicial exacto incluso cerrando a mitad de trazo; confirmar + revertir en un paso repetido) y UI-C13 (deshacer compartido entre superficies dos veces); lo que exija ventana real queda obligacion native-studio NOT_RUN, nunca PASS.
+
+---
+
+created: 2027-01-02T02:42:36Z
+
+---
+
+Evidencia lote R07-B03 dispatch (rama mcode/task-813, base a32c41c, commits 58c50ca claim + aa6644f tests; sin push, SIN cierre: la aceptacion exige assessment nativo). Ya cubierto por P0-A (fb2fa5e) + PR309 (029de8d): el preview de gesto nunca se autosavea (drag_to solo toca la vista), cancelar restaura dirty_before sin tocar doc/json/draft, recover sincroniza inspector+canvas, discard-exit retira el draft propio; PR309 ademas presupuesta el historial acotado en editor-model (fuera de esta reserva, sin cambios). Falsado: la X de ventana en modo --editor no salta dispatch (WindowPlugin close_when_requested=!editor; studio_ui lee WindowCloseRequested y encola Quit). Nuevo en aa6644f (4 tests en studio.rs junto a los B03): b03_r07_gesto_a_close_midstroke_clean_reopens_without_draft (UI-C15 gesto A: cierre a mitad de trazo desde limpio, sin dispatch de cancelacion, reabre sin draft ni historial, valor inicial exacto), b03_r07_gesto_b_cancel_then_discard_exit_never_resurrects (gesto B completo: cancelar sobre edicion confirmada previa + Esc-Esc descartar, sin resurreccion), b03_r07_cancelled_gesture_recovers_prior_confirmed_draft (recuperar ofrece el draft previo al gesto, nunca el preview; inspector=lienzo), b03_r07_shared_undo_twice_across_surfaces_and_repeat_confirm_revert (UI-C13 mitad posicion: dos transacciones compartidas, undo x2 desde la superficie SDK con save+Reload de Studio en cada paso y revisiones document_revision coherentes, redo x2 en Studio, nuevo drag confirmado revertido en un paso y undo cruzado final). Verificacion (TMPDIR=/var/tmp/mcode-813-tmpdir, CARGO_TARGET_DIR=$PWD/target, bld rust): baseline studio::tests 40/40 antes del cambio; b03_r07 4/4; bin play-window completo 98/98. rustfmt solo en studio.rs (deuda fmt repo-wide preexistente intacta en otras lanes); clippy global bloqueado por error preexistente en crates/editor-model/src/atlas.rs:1745 (lane atlas 820-825), cero warnings en las lineas nuevas. Observaciones: tx_counter se reinicia al cambiar/recargar (los ids studio-<escena>-N se repiten por instancia; la ruta de apply los tolera, verificado por los tests cruzados tras Reload) y recover_draft no entra en el historial (can_undo=false tras recuperar en instancia fresca; seccion de borrador P0-A fuera de reserva salvo consumo). OBLIGACIONES PENDIENTES para assessment (superficie native-studio, nunca PASS): UI-C15 ventana real (arrastre puntero/teclado Wayland, cancelacion de puntero, X a mitad de trazo, restauracion visual pixel a pixel segun gesto.md), UI-C13 ventana real + mitad de pintura (Studio aun sin pintura nativa; depende de 820) con orden pixeles->posicion, UI-C14 visual en ventana (riego de paridad ya PASS dispatch). Revert: git revert aa6644f (58c50ca solo claim). Worktree /var/tmp/mcode-813, tmpdir /var/tmp/mcode-813-tmpdir.
 
 ---
 <!-- COMMENTS:END -->
