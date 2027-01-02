@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
-updated_date: '2027-01-02T11:46:56Z'
+updated_date: '2027-01-02T11:59:13Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -106,6 +106,14 @@ created: 2027-01-02T11:46:56Z
 ---
 
 Nota lote carga meta-only TASK-820: el panel SpriteAtlas (TASK-820) pasara a cargar el PNG cuando solo exista .png.meta.json (sin .sprite.json), lo que desbloquea la pata de ventana UI-S12 de este TASK-815 (abrir desde Stanley llega al panel con el PNG cargado). Esta nota no afirma PASS de UI-S12: la evidencia viva y el assessment quedan en TASK-820/TASK-815 tras la verificacion; sin cambio de estado ni cierre.
+
+---
+
+created: 2027-01-02T11:59:13Z
+
+---
+
+Seguimiento lote carga meta-only TASK-820 (feat 5ad9aea sobre 1050d60): la pata de ventana de UI-S12 ya llega al panel CON el PNG cargado cuando solo existe stanley.png.meta.json (ventana viva podman: panel derivado 102x102 con el lienzo visible, vuelta a Escena restaura Player en (-270,-116) y la escena queda byte-identica; evidencia completa en el comentario de TASK-820). Esta nota no cierra UI-S12: el assessment de este TASK-815 sigue pendiente en su propio lote. Sin cambio de estado ni cierre.
 
 ---
 <!-- COMMENTS:END -->

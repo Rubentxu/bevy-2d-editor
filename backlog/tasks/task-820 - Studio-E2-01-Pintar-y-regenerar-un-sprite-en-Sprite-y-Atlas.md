@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-02T11:46:55Z'
+updated_date: '2027-01-02T11:59:12Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -136,6 +136,14 @@ created: 2027-01-02T11:46:55Z
 ---
 
 Claim lote carga meta-only (2027-01-02): implementador en worktree /var/tmp/mcode-820load rama mcode/task-820load base origin/main 1050d60 (no habian aterrizado 812/819). Objetivo: abrir en el panel del espacio 2 un recurso con .png.meta.json y sin .sprite.json (p. ej. stanley.png de Islas) cargando el PNG visible sin inventar identidad y sin escribir al cargar; regenerar solo desde accion explicita siguiendo el servicio E2-01 ya integrado (sprite_cli). Reserva: solo crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (loader del panel), consumo de sprite_cli; sin tocar studio_ui.rs salvo imprescindible (preferible cero), animation.rs, rigging.rs, studio.rs, room_camera.rs ni otros worktrees. Sin cambio de estado, sin cierre, sin push. Builds bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-820load-tmpdir.
+
+---
+
+created: 2027-01-02T11:59:12Z
+
+---
+
+Evidencia lote carga meta-only (sin cierre, sin push). Commits: claim 9010e37 + feat 5ad9aea sobre origin/main 1050d60, rama mcode/task-820load, worktree /var/tmp/mcode-820load. Unico fichero de codigo: crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (+311/-20); studio_ui.rs, studio.rs, animation.rs, rigging.rs, room_camera.rs y editor-application/editor-model intactos (solo consumo de sprite_cli: default_sidecar_path, import_sprite_sheet_file, save_sprite_sidecar, regenerate_sprite_frame). Convencion aplicada: precedencia 1) <stem>.sprite.json autoral si existe (sin cambio), 2) si no, PNG existente con <png>.png.meta.json se importa EN MEMORIA como hoja derivada 1x1 (derived_only, capa Sheet, fps por defecto 12) sin escribir nada al cargar y conservando la identidad existente (asset de la entidad + rutas PNG/meta resueltas; el status nombra PNG, meta y el .sprite.json ausente), 3) sin ninguno, error nombrado como hoy (Fuente sprite no encontrada en <stem>.sprite.json). Regenerar una fuente meta-only crea el <stem>.sprite.json desde la base importada y sigue por el servicio guardado E2-01 (par atomico + read-back); el status dice explicitamente 'sidecar sprite creado explicitamente en ...' y a partir de ahi rige la via autoral. Tests (bld rust, TMPDIR=/var/tmp/mcode-820load-tmpdir, CARGO_TARGET_DIR=$PWD/target, shim tools/alsa-shim.sh generado una vez en target/): suite binaria play-window 153/153, con 4 nuevos load_meta_only_png_derived_without_writing (solo meta: sesion derivada, flip 3x2 exacto, cero escrituras), load_sprite_json_wins_over_meta_sidecar (ambos: gana el autoral 4x3/2 frames), load_without_meta_or_sprite_names_path (ghost nombra ghost.sprite.json; meta+PNG roto nombra el PNG sin inventar sidecar) y regenerate_meta_only_creates_sprite_sidecar_explicitly (pinta, regenera, sidecar creado y nombrado, PNG reescrito coherente, meta intacto, segunda regeneracion autoral sin crear). rustfmt limpio en el fichero (cargo fmt del paquete revertido salvo este fichero); cargo check --bin play-window 0 avisos en sprite_atlas.rs; clippy --bin play-window bloqueado por el error deny preexistente never_loop en editor-model (fichero no tocado), sin llegar al binario. Ventana real podman localhost/mcode-live (Xvfb :99 1280x800, binario debug /wt/target/debug/play-window :ro,z, copia del proyecto Islas en /var/tmp/mcode-820load-tmpdir/proyecto-820, guion drive820.sh derivado de drive815.sh sin el paso ctrl+s para exigir byte-identidad, nunca DISPLAY del host): inicial sha256 98d4804a... (identico al lote UI-S12 de TASK-815); abrir desde Stanley (clic y tecla O) -> 820load-fuente-ida.png 266060b8... muestra el panel con stanley.png CARGADO (titulo derivado sin capas autorales, Entidad player 102x102 fotograma 1/1 capa Sheet visible, lienzo checker con el personaje); Volver a Escena y tecla 1 reproducen el mismo sha256 2906696e... con Player recuperado en (-270,-116). Disco: sha256 de scenes/*.scene.json, stanley.png, stanley.png.meta.json y project.json identicos antes/despues (muelle 4dfc2232...) y NO existe stanley.sprite.json tras cargar (nada escrito al cargar). NOT_RUN honesto: regenerar en vivo desde el panel meta-only no ejecutado (cubierto por el test focal citado); PipelineK completo no ejecutado por consigna; la afirmacion PASS de UI-S12 queda para el assessment de TASK-815. Tarea sigue In Progress, sin cierre. Tmpdirs: /var/tmp/mcode-820load (worktree+target), /var/tmp/mcode-820load-tmpdir (TMPDIR, capturas/, proyecto-820, drive820.sh, logs). Revert: git revert 5ad9aea 9010e37.
 
 ---
 <!-- COMMENTS:END -->
