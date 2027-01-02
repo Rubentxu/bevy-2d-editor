@@ -41,16 +41,38 @@
 //! module's transport (space 4 is still a shell). Both stay
 //! NOT_RUN for assessment with the reproduction in the task
 //! evidence comment.
+//!
+//! TASK-823 (Studio E3-02, R07 window leg): the same space now
+//! hosts the Stanley clip↔atlas link flow (UI-S13/UI-S14). The
+//! domain service already integrated on main
+//! (`native_sprite_projection`: `find_unlinked_stanley_refs`,
+//! `link_stanley_run_clip`/`unlink_stanley_clip`,
+//! `run_clip_export_blockers`) is consumed read-only: each commit
+//! validates on a cloned `SceneDocument` and only then mirrors
+//! the result surgically into projection + envelope under one
+//! panel snapshot, so the studio undo owns the link exactly like
+//! every other clip edit. The export gate is shown read-only with
+//! clip identity + reason before any emit; a missing atlas file
+//! in project `resources/` refuses the link with zero mutation.
+//! UI-A13's pivot field stays missing on purpose (822's declared
+//! gap): the link never invents one — the authored entity anchor
+//! is left untouched and the pivot row stays pending for
+//! assessment, with the frame-rect reproduction in the evidence.
 
 use super::*;
 use bevy::ecs::query::QueryFilter;
 use bevy::input::keyboard::KeyboardInput;
+use editor_bevy::preview_runtime::{
+    RUN_ATLAS_ASSET, RUN_CLIP_NAME, SPRITE_CLIP_FIELD, STANLEY_SPRITE_ASSET,
+    find_unlinked_stanley_refs, link_stanley_run_clip, run_clip_export_blockers,
+    unlink_stanley_clip,
+};
 use editor_model::animation_clip::{
     ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect, ClipLoadDiagnostic,
     ClipTransport, MAX_FRAME_TICKS, MIN_FRAME_TICKS, ms_to_ticks, ticks_to_ms,
 };
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// Panel buttons (own marker, deliberately not `Tool`/`Action`:
@@ -83,6 +105,12 @@ pub(in super::super) enum Kind {
     RedoClip,
     NewClip,
     RenameEdit,
+    /// TASK-823: link one `stanley.png` actor to Correr (UI-S14).
+    LinkStanley(String),
+    /// TASK-823: disconnect one Stanley actor (AC3 negative).
+    UnlinkStanley(String),
+    /// TASK-823: link every unlinked Stanley actor at once.
+    LinkAllStanley,
 }
 
 /// Monitor-only speed selector (UI-A05): preview multipliers,
@@ -99,6 +127,8 @@ pub(in super::super) enum Host {
     Strip,
     Track,
     Events,
+    /// TASK-823: Stanley link rows + export-gate diagnostics.
+    Linkage,
 }
 
 /// The frame preview: one `ImageNode` over a cropped (and, with
@@ -143,6 +173,38 @@ struct Snapshot {
     bindings: Vec<(String, usize, Option<String>, Option<bool>)>,
 }
 
+/// One `stanley.png` sprite in the scene with its clip binding
+/// (TASK-823/UI-S13): `clip: None` is the amber "Sin clip
+/// vinculado" warning; the domain finder owns the same reading
+/// for the unlinked subset.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StanleyLinkRow {
+    entity_id: String,
+    asset: String,
+    clip: Option<String>,
+}
+
+impl StanleyLinkRow {
+    fn unlinked(&self) -> bool {
+        self.clip.is_none()
+    }
+
+    /// Inspector-style line naming actor, field and asset — the
+    /// exact diagnostic UI-S13 asks for before any link exists.
+    fn diagnostic(&self) -> String {
+        match &self.clip {
+            None => format!(
+                "{} {SPRITE_CLIP_FIELD}: Sin clip vinculado (asset {})",
+                self.entity_id, self.asset
+            ),
+            Some(clip) => format!(
+                "{} {SPRITE_CLIP_FIELD}: vinculado a '{clip}' (asset {})",
+                self.entity_id, self.asset
+            ),
+        }
+    }
+}
+
 /// Panel-local animation state (resource inserted by
 /// `studio_ui::setup`). `working`/`diags` are the parseable
 /// clip projections + load diagnostics refreshed from the
@@ -151,6 +213,10 @@ struct Snapshot {
 pub(in super::super) struct State {
     working: Vec<AnimationClip>,
     diags: Vec<ClipLoadDiagnostic>,
+    /// TASK-823: Stanley rows + export-gate lines, refreshed in
+    /// `sync_from_doc` beside the clip projection.
+    stanley_rows: Vec<StanleyLinkRow>,
+    gate_lines: Vec<String>,
     selected: Option<String>,
     transport: ClipTransport,
     onion: bool,
@@ -941,6 +1007,300 @@ fn clamp_transport(state: &mut State) {
     }
 }
 
+// ── TASK-823 Stanley link + export gate (window leg) ──────
+
+/// Every `stanley.png` sprite with its binding, in document
+/// order (UI-S13's warning list; the domain
+/// `find_unlinked_stanley_refs` owns the unlinked subset and
+/// agrees with the `None` rows here).
+fn stanley_link_rows(doc: &editor_model::SceneDocument) -> Vec<StanleyLinkRow> {
+    let mut rows = Vec::new();
+    for entity in &doc.entities {
+        let Some(sprite) = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.Sprite2D")
+        else {
+            continue;
+        };
+        let asset = sprite
+            .values
+            .get("asset")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if asset != STANLEY_SPRITE_ASSET {
+            continue;
+        }
+        let clip = sprite
+            .values
+            .get("clip")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        rows.push(StanleyLinkRow {
+            entity_id: entity.id.as_str().to_owned(),
+            asset: asset.to_owned(),
+            clip,
+        });
+    }
+    rows
+}
+
+/// Export-gate blockers as display lines (identity + reason,
+/// read-only: the gate never mutates the source document).
+fn gate_blocker_lines(doc: &editor_model::SceneDocument) -> Vec<String> {
+    run_clip_export_blockers(doc)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// Resolve an atlas asset ref to its PNG inside the project:
+/// `resources/<ref>`, project-relative `<ref>`, then
+/// `resources/<basename>`, then a shallow search of
+/// `resources/*/<basename>` (shipped Islas keeps
+/// `movimiento.png` under `resources/stanley/`). `None` means
+/// the atlas is absent — the link flow refuses before writing.
+fn resolve_atlas_path(root: &Path, asset_ref: &str) -> Option<PathBuf> {
+    let relative = asset_ref.strip_prefix("resources/").unwrap_or(asset_ref);
+    let rel_path = Path::new(relative);
+    let mut candidates = vec![root.join("resources").join(rel_path), root.join(rel_path)];
+    if let Some(name) = rel_path.file_name() {
+        candidates.push(root.join("resources").join(name));
+    }
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Some(candidate.clone());
+        }
+    }
+    let name = rel_path.file_name()?.to_owned();
+    let resources = root.join("resources");
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&resources)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Pre-check the envelope mirror can land before the projection
+/// is touched: root object, `animation_clips` absent-or-list,
+/// and every target entity present with an object-valued
+/// `editor.Sprite2D`. Any failure names entity + field.
+fn precheck_json_mirror(
+    studio: &super::super::Studio,
+    entity_ids: &[String],
+) -> Result<(), String> {
+    let root = studio
+        .json
+        .as_object()
+        .ok_or_else(|| "documento sin raiz objeto (sin cambios)".to_owned())?;
+    if let Some(clips) = root.get(ANIMATION_CLIPS_KEY)
+        && !clips.is_array()
+    {
+        return Err(format!(
+            "animation_clips no es una lista (got {clips}; sin cambios)"
+        ));
+    }
+    let entities = root
+        .get("entities")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "documento sin entities (sin cambios)".to_owned())?;
+    for entity_id in entity_ids {
+        let entity = entities
+            .iter()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(entity_id.as_str()))
+            .ok_or_else(|| {
+                format!(
+                    "{entity_id} {SPRITE_CLIP_FIELD}: entidad ausente en el sobre (sin cambios)"
+                )
+            })?;
+        let values = entity
+            .get("components")
+            .and_then(Value::as_array)
+            .and_then(|components| {
+                components
+                    .iter()
+                    .find(|c| c.get("type_id").and_then(Value::as_str) == Some("editor.Sprite2D"))
+            })
+            .and_then(|c| c.get("values"))
+            .ok_or_else(|| {
+                format!(
+                    "{entity_id} {SPRITE_CLIP_FIELD}: sin editor.Sprite2D en el sobre (sin cambios)"
+                )
+            })?;
+        if !values.is_object() {
+            return Err(format!(
+                "{entity_id} {SPRITE_CLIP_FIELD}: values no es objeto en el sobre (sin cambios)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Mirror the linked Correr definition + the target bindings
+/// into the envelope. Callers pre-check with
+/// [`precheck_json_mirror`], so every lookup here lands.
+fn mirror_link_into_json(studio: &mut super::super::Studio, entity_ids: &[String]) {
+    let clip = studio
+        .doc
+        .animation_clip(RUN_CLIP_NAME)
+        .expect("linked Correr exists in the projection");
+    let value = serde_json::to_value(&clip).expect("a clip always serializes");
+    if let Some(entries) = json_entries_mut(studio) {
+        match clip_entry_index(entries, &clip.name) {
+            Some(index) => entries[index] = value,
+            None => entries.push(value),
+        }
+    } else if let Some(root) = studio.json.as_object_mut() {
+        root.insert(ANIMATION_CLIPS_KEY.to_owned(), Value::Array(vec![value]));
+    }
+    for entity_id in entity_ids {
+        mirror_binding_into_json(studio, entity_id);
+    }
+}
+
+/// Copy one entity's projection binding (`clip`/`clip_auto_play`)
+/// into its envelope Sprite2D values.
+fn mirror_binding_into_json(studio: &mut super::super::Studio, entity_id: &str) {
+    let binding = studio.doc.entities.iter().find_map(|entity| {
+        if entity.id.as_str() != entity_id {
+            return None;
+        }
+        entity
+            .components
+            .iter()
+            .find(|c| c.type_id.as_str() == "editor.Sprite2D")
+            .map(|sprite| {
+                (
+                    sprite
+                        .values
+                        .get("clip")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    sprite.values.get("clip_auto_play").and_then(Value::as_bool),
+                )
+            })
+    });
+    let Some((clip, auto_play)) = binding else {
+        return;
+    };
+    if let Some(entities) = studio
+        .json
+        .get_mut("entities")
+        .and_then(Value::as_array_mut)
+        && let Some(entity) = entities
+            .iter_mut()
+            .find(|e| e.get("id").and_then(Value::as_str) == Some(entity_id))
+        && let Some(components) = entity.get_mut("components").and_then(Value::as_array_mut)
+        && let Some(component) = components
+            .iter_mut()
+            .find(|c| c.get("type_id").and_then(Value::as_str) == Some("editor.Sprite2D"))
+        && let Some(values) = component.get_mut("values")
+    {
+        write_binding_values(values, clip.as_deref(), auto_play);
+    }
+}
+
+/// Link every `entity_ids` actor to Correr over its atlas
+/// (UI-S14): the window chooses the atlas by resolving
+/// `movimiento.png` inside project resources — absent refuses
+/// with zero mutation — then the integrated domain service
+/// validates + binds on a cloned document, the export gate
+/// refuses a Correr blocker, and only then projection and
+/// envelope change under ONE panel snapshot (one undo).
+fn commit_link_many(
+    state: &mut State,
+    studio: &mut super::super::Studio,
+    entity_ids: &[String],
+) -> Result<String, String> {
+    if resolve_atlas_path(&studio.root, RUN_ATLAS_ASSET).is_none() {
+        let first = entity_ids.first().cloned().unwrap_or_default();
+        return Err(format!(
+            "{first} {SPRITE_CLIP_FIELD}: atlas '{RUN_ATLAS_ASSET}' no encontrado en resources del proyecto (sin cambios)"
+        ));
+    }
+    precheck_json_mirror(studio, entity_ids)?;
+    let mut work = studio.doc.clone();
+    for entity_id in entity_ids {
+        link_stanley_run_clip(&mut work, entity_id).map_err(|e| e.to_string())?;
+    }
+    if let Some(blocker) = gate_blocker_lines(&work)
+        .into_iter()
+        .find(|line| line.contains(RUN_CLIP_NAME))
+    {
+        return Err(format!("Puerta de exportacion: {blocker} (sin cambios)"));
+    }
+    let snapshot = capture_snapshot(studio);
+    studio.doc = work;
+    mirror_link_into_json(studio, entity_ids);
+    state.undo_stack.push(snapshot);
+    state.redo_stack.clear();
+    state.selected = Some(RUN_CLIP_NAME.to_owned());
+    state.transport = ClipTransport {
+        monitor_speed: state.transport.monitor_speed,
+        ..ClipTransport::default()
+    };
+    state.dirty_display = true;
+    let names = entity_ids.join(", ");
+    Ok(format!(
+        "{names} {SPRITE_CLIP_FIELD}: vinculado a '{RUN_CLIP_NAME}' ({RUN_ATLAS_ASSET})"
+    ))
+}
+
+/// Link one Stanley actor (UI-S14's activate step).
+fn commit_link_stanley(
+    state: &mut State,
+    studio: &mut super::super::Studio,
+    entity_id: &str,
+) -> Result<String, String> {
+    commit_link_many(state, studio, &[entity_id.to_owned()])
+}
+
+/// Link every unlinked Stanley actor in one snapshot.
+fn commit_link_all_stanley(
+    state: &mut State,
+    studio: &mut super::super::Studio,
+) -> Result<String, String> {
+    let ids: Vec<String> = stanley_link_rows(&studio.doc)
+        .iter()
+        .filter(|row| row.unlinked())
+        .map(|row| row.entity_id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Err("Sin referencias a stanley.png sin clip vinculado".to_owned());
+    }
+    commit_link_many(state, studio, &ids)
+}
+
+/// Disconnect one Stanley actor (UI-S14's deactivate step,
+/// AC3's negative control): the definition stays, the sprite
+/// returns to static `stanley.png`, one snapshot owns the undo.
+fn commit_unlink_stanley(
+    state: &mut State,
+    studio: &mut super::super::Studio,
+    entity_id: &str,
+) -> Result<String, String> {
+    let ids = [entity_id.to_owned()];
+    precheck_json_mirror(studio, &ids)?;
+    let mut work = studio.doc.clone();
+    unlink_stanley_clip(&mut work, entity_id).map_err(|e| e.to_string())?;
+    let snapshot = capture_snapshot(studio);
+    studio.doc = work;
+    mirror_binding_into_json(studio, entity_id);
+    state.undo_stack.push(snapshot);
+    state.redo_stack.clear();
+    Ok(format!(
+        "{entity_id} {SPRITE_CLIP_FIELD}: desvinculado; vuelve '{STANLEY_SPRITE_ASSET}' estatico"
+    ))
+}
+
 /// Refresh the working projection from the document (the one
 /// read path for the panel): parseable clips + one diagnostic
 /// per corrupt entry (AC4). Selection survives by name; when
@@ -952,6 +1312,9 @@ fn sync_from_doc(state: &mut State, studio: &super::super::Studio) {
     let previous = state.selected.clone();
     state.working = working;
     state.diags = diags;
+    // TASK-823: UI-S13 warning rows + export gate, same refresh.
+    state.stanley_rows = stanley_link_rows(&studio.doc);
+    state.gate_lines = gate_blocker_lines(&studio.doc);
     let still_there = state
         .selected
         .as_ref()
@@ -1068,6 +1431,16 @@ fn dyn_signature(state: &State) -> String {
             diag.field,
             diag.message
         ));
+    }
+    for row in &state.stanley_rows {
+        sig.push_str(&format!(
+            "L{}:{};",
+            row.entity_id,
+            row.clip.as_deref().unwrap_or("")
+        ));
+    }
+    for line in &state.gate_lines {
+        sig.push_str(&format!("G{line};"));
     }
     sig.push_str(&format!("S:{}", state.selected.as_deref().unwrap_or("")));
     sig
@@ -1221,6 +1594,103 @@ fn rebuild_dynamics(
             );
         }
     }
+    // TASK-823 linkage host: UI-S13 amber warnings (kept while a
+    // temporary preview plays — rows read the saved binding, never
+    // the transport), per-actor link/unlink (UI-S14), and the
+    // read-only export gate with identity + reason per blocker.
+    fn spawn_row(
+        commands: &mut Commands,
+        host_entities: &[(Host, Entity)],
+        label: &str,
+        bg: Color,
+    ) {
+        spawn_into(
+            commands,
+            host_entities,
+            Host::Linkage,
+            (
+                Node {
+                    padding: UiRect::axes(px(8), px(4)),
+                    ..default()
+                },
+                BackgroundColor(bg),
+                children![super::text(label, 12., super::INK)],
+            ),
+        );
+    }
+    let amber = Color::srgb(0.42, 0.30, 0.06);
+    let ok_bg = Color::srgb(0.08, 0.28, 0.24);
+    let blocked_bg = Color::srgb(0.35, 0.12, 0.12);
+    if state.stanley_rows.is_empty() {
+        spawn_row(
+            commands,
+            &host_entities,
+            "Sin referencias a stanley.png en esta escena.",
+            ok_bg,
+        );
+    }
+    let mut unlinked_count = 0usize;
+    for row in &state.stanley_rows {
+        if row.unlinked() {
+            unlinked_count += 1;
+            spawn_row(commands, &host_entities, &row.diagnostic(), amber);
+            spawn_into(
+                commands,
+                &host_entities,
+                Host::Linkage,
+                dyn_button(
+                    Kind::LinkStanley(row.entity_id.clone()),
+                    &format!("Vincular {RUN_CLIP_NAME} a {}", row.entity_id),
+                    0.0,
+                ),
+            );
+        } else {
+            spawn_row(commands, &host_entities, &row.diagnostic(), ok_bg);
+            spawn_into(
+                commands,
+                &host_entities,
+                Host::Linkage,
+                dyn_button(
+                    Kind::UnlinkStanley(row.entity_id.clone()),
+                    &format!("Desvincular {}", row.entity_id),
+                    0.0,
+                ),
+            );
+        }
+    }
+    if unlinked_count > 1 {
+        spawn_into(
+            commands,
+            &host_entities,
+            Host::Linkage,
+            dyn_button(
+                Kind::LinkAllStanley,
+                &format!("Vincular todos a {RUN_CLIP_NAME}"),
+                0.0,
+            ),
+        );
+    }
+    if state.gate_lines.is_empty() {
+        spawn_row(
+            commands,
+            &host_entities,
+            &format!("Puerta de exportacion ({RUN_CLIP_NAME} / {RUN_ATLAS_ASSET}): sin bloqueos"),
+            ok_bg,
+        );
+    } else {
+        spawn_row(
+            commands,
+            &host_entities,
+            &format!(
+                "Puerta de exportacion bloqueada ({}): la fuente se conserva",
+                state.gate_lines.len()
+            ),
+            blocked_bg,
+        );
+        for line in &state.gate_lines {
+            spawn_row(commands, &host_entities, line, blocked_bg);
+        }
+    }
     true
 }
 
@@ -1324,6 +1794,12 @@ pub(super) fn panel() -> impl Bundle {
                 super::text("", 13., super::INK)
             ),
             host_row(Host::Clips),
+            super::text(
+                "Vinculo Stanley (UI-S13/S14) y puerta de exportacion:",
+                12.,
+                super::HINT
+            ),
+            host_row(Host::Linkage),
             (
                 button_row(),
                 children![
@@ -1771,6 +2247,18 @@ pub(super) fn tick<CF: QueryFilter, LF: QueryFilter>(
                 state.set_status("Sin clip para renombrar", true);
             }
         }
+        Some(Kind::LinkStanley(entity_id)) => {
+            let result = commit_link_stanley(state, studio, &entity_id);
+            run_commit(state, studio, result, false);
+        }
+        Some(Kind::LinkAllStanley) => {
+            let result = commit_link_all_stanley(state, studio);
+            run_commit(state, studio, result, false);
+        }
+        Some(Kind::UnlinkStanley(entity_id)) => {
+            let result = commit_unlink_stanley(state, studio, &entity_id);
+            run_commit(state, studio, result, false);
+        }
         None => {}
     }
 
@@ -1881,7 +2369,15 @@ fn selected_sprite_asset(studio: &super::super::Studio) -> Option<String> {
 /// preview while steady clips never re-read the file.
 fn atlas_file_key(root: &Path, asset_ref: &str) -> (String, std::path::PathBuf) {
     let relative = asset_ref.strip_prefix("resources/").unwrap_or(asset_ref);
-    let path = root.join("resources").join(relative);
+    let direct = root.join("resources").join(relative);
+    // TASK-823: shipped Islas keeps movimiento.png under a
+    // resources subfolder; fall back to the shared resolver so
+    // the preview reads the same file the link chose.
+    let path = if direct.is_file() {
+        direct.clone()
+    } else {
+        resolve_atlas_path(root, asset_ref).unwrap_or(direct)
+    };
     let key = match std::fs::metadata(&path) {
         Ok(meta) => {
             let modified = meta
@@ -3186,6 +3682,392 @@ mod tests {
         app.update();
         assert_eq!(panel_state(&app).frame_index(), Some(1));
         assert_eq!(panel_state(&app).transport.monitor_speed, 0.5);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // ── TASK-823 tests (Stanley link + gate, window leg) ──
+
+    /// Scratch scene: `player` showing static `stanley.png`
+    /// (optionally already bound), optional raw clips entry,
+    /// optional atlas file at `resources/movimiento.png`.
+    fn stanley_studio(
+        tag: &str,
+        bound: Option<(&str, bool)>,
+        clips: Option<Value>,
+        with_atlas: bool,
+    ) -> (PathBuf, PathBuf, super::super::super::Studio) {
+        let dir = tmp_project(tag);
+        // service_locator roots the Studio at the project.json
+        // ancestor; without it root = scenes/ and the atlas
+        // resolution under resources/ would miss.
+        fs::write(dir.join("project.json"), "{}").unwrap();
+        if with_atlas {
+            fs::write(dir.join("resources/movimiento.png"), b"PNG").unwrap();
+        }
+        let mut sprite_values = json!({
+            "asset": "stanley.png",
+            "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0},
+            "anchor": "BottomCenter"
+        });
+        if let Some((clip, auto)) = bound {
+            sprite_values["clip"] = json!(clip);
+            sprite_values["clip_auto_play"] = json!(auto);
+        }
+        let mut scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "entities": [{
+                "id": "player", "name": "Stanley",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": 0.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                    {"type_id": "editor.Sprite2D", "values": sprite_values},
+                ]
+            }],
+        });
+        if let Some(clips) = clips {
+            scene["animation_clips"] = clips;
+        }
+        let path = dir.join("scenes/room.scene.json");
+        fs::write(&path, scene.to_string()).unwrap();
+        let studio = super::super::super::Studio::read(&path).unwrap();
+        (dir, path, studio)
+    }
+
+    #[test]
+    fn stanley_link_persists_plays_undoes_and_unlinks() {
+        // UI-S13/S14 through the panel surgery: amber warning,
+        // link Correr over movimiento.png, transport indices
+        // 0/1/11/0 at ticks 0/3/35/36, save+reopen, undo/redo,
+        // disconnect back to static stanley.png.
+        let (dir, path, mut studio) = stanley_studio("link823", None, None, true);
+        let mut state = synced_state(&studio);
+        assert_eq!(state.stanley_rows.len(), 1);
+        assert!(state.stanley_rows[0].unlinked());
+        let diag = state.stanley_rows[0].diagnostic();
+        assert!(
+            diag.contains("player")
+                && diag.contains("editor.Sprite2D.clip")
+                && diag.contains("Sin clip vinculado")
+                && diag.contains("stanley.png"),
+            "{diag}"
+        );
+        assert_eq!(find_unlinked_stanley_refs(&studio.doc).len(), 1);
+        assert!(state.gate_lines.is_empty(), "{:?}", state.gate_lines);
+        let msg = commit_link_stanley(&mut state, &mut studio, "player").unwrap();
+        assert!(msg.contains("player") && msg.contains("Correr"), "{msg}");
+        finish_commit(&mut state, &mut studio, msg);
+        let clip = studio.doc.animation_clip("Correr").unwrap();
+        assert_eq!(clip.atlas, RUN_ATLAS_ASSET);
+        assert_eq!(clip.frames.len(), 12);
+        let f0 = clip.frames[0];
+        assert_eq!((f0.x, f0.y, f0.w, f0.h), (0, 384, 160, 128), "cell 24");
+        let f11 = clip.frames[11];
+        assert_eq!(
+            (f11.x, f11.y, f11.w, f11.h),
+            (480, 512, 160, 128),
+            "cell 35"
+        );
+        // Envelope mirrors definition + binding (save reads it).
+        assert_eq!(studio.json["animation_clips"][0]["name"], json!("Correr"));
+        let values = &studio.json["entities"][0]["components"][1]["values"];
+        assert_eq!(values["clip"], json!("Correr"));
+        assert_eq!(values["clip_auto_play"], json!(true));
+        assert_eq!(values["asset"], json!("stanley.png"));
+        assert_eq!(state.selected.as_deref(), Some("Correr"));
+        assert_eq!(state.selected_clip().unwrap().atlas, RUN_ATLAS_ASSET);
+        assert_eq!(state.stanley_rows[0].clip.as_deref(), Some("Correr"));
+        assert!(find_unlinked_stanley_refs(&studio.doc).is_empty());
+        // Playback over the linked atlas: 0/3/35/36 ticks -> 0/1/11/0.
+        state.transport.play();
+        advance_playback(&mut state, &clip, 50.0);
+        assert_eq!(state.frame_index(), Some(1));
+        advance_playback(&mut state, &clip, 533.0);
+        assert_eq!(state.frame_index(), Some(11));
+        let crossings = advance_playback(&mut state, &clip, 17.0);
+        assert_eq!(state.frame_index(), Some(0));
+        assert_eq!(
+            crossings,
+            vec!["paso".to_owned()],
+            "paso once per lap, never on load/seek"
+        );
+        // Persisted across save+reopen.
+        studio.save(&path).unwrap();
+        let reopened = super::super::super::Studio::read(&path).unwrap();
+        assert!(reopened.doc.animation_clip("Correr").is_some());
+        assert!(find_unlinked_stanley_refs(&reopened.doc).is_empty());
+        drop(reopened);
+        // Panel undo removes definition + binding together; redo back.
+        undo_clip(&mut state, &mut studio).unwrap();
+        assert!(studio.doc.animation_clip("Correr").is_none());
+        assert!(
+            studio.json["entities"][0]["components"][1]["values"]
+                .get("clip")
+                .is_none(),
+            "binding undone in envelope"
+        );
+        assert!(state.stanley_rows[0].unlinked());
+        redo_clip(&mut state, &mut studio).unwrap();
+        assert!(studio.doc.animation_clip("Correr").is_some());
+        assert!(!state.stanley_rows[0].unlinked());
+        // Disconnect: definition stays, static sprite returns (UI-S14).
+        let msg = commit_unlink_stanley(&mut state, &mut studio, "player").unwrap();
+        assert!(msg.contains("editor.Sprite2D.clip"), "{msg}");
+        finish_commit(&mut state, &mut studio, msg);
+        assert!(
+            studio.doc.animation_clip("Correr").is_some(),
+            "definition survives unlink"
+        );
+        let values = &studio.json["entities"][0]["components"][1]["values"];
+        assert!(values.get("clip").is_none());
+        assert_eq!(values["asset"], json!("stanley.png"));
+        assert!(state.stanley_rows[0].unlinked());
+        undo_clip(&mut state, &mut studio).unwrap();
+        assert!(!state.stanley_rows[0].unlinked(), "undo of unlink relinks");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gate_blocker_lines_name_clip_frame_and_reason() {
+        // AC3/UI gate visible before emit: identity + motive,
+        // source preserved (read-only).
+        let irregular = AnimationClip {
+            name: "Roto".to_owned(),
+            atlas: "movimiento.png".to_owned(),
+            frames: vec![AtlasRect {
+                x: 1200,
+                y: 0,
+                w: 160,
+                h: 128,
+            }],
+            frame_duration_ms: 50,
+            loop_: true,
+            markers: Vec::new(),
+            frame_durations_ms: Vec::new(),
+        };
+        let clips = json!([serde_json::to_value(&irregular).unwrap()]);
+        let (dir, _path, studio) = stanley_studio("gate823", None, Some(clips), true);
+        let lines = gate_blocker_lines(&studio.doc);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("'Roto'")
+                && lines[0].contains("frame 0")
+                && lines[0].contains("export of 'Roto' blocked"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            studio.doc.animation_clip("Roto").is_some(),
+            "gate never loses the source"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        // Invalid clip (zero-size frame) blocks by identity too.
+        let mut invalid = irregular.clone();
+        invalid.frames[0] = AtlasRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 128,
+        };
+        let clips = json!([serde_json::to_value(&invalid).unwrap()]);
+        let (dir, _path, studio) = stanley_studio("gate823b", None, Some(clips), true);
+        let lines = gate_blocker_lines(&studio.doc);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("animation clip 'Roto'") && lines[0].contains("frames[0]"),
+            "{}",
+            lines[0]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stanley_link_negatives_mutate_nothing() {
+        // Atlas absent: refuse naming actor+atlas; doc+envelope+
+        // history exactly intact.
+        let (dir, _path, mut studio) = stanley_studio("noatlas823", None, None, false);
+        let mut state = synced_state(&studio);
+        let doc_before = studio.doc.clone();
+        let json_before = studio.json.clone();
+        let err = commit_link_stanley(&mut state, &mut studio, "player").unwrap_err();
+        assert!(
+            err.contains("player") && err.contains(RUN_ATLAS_ASSET) && err.contains("sin cambios"),
+            "{err}"
+        );
+        assert_eq!(studio.doc, doc_before);
+        assert_eq!(studio.json, json_before);
+        assert!(state.undo_stack.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+        // Ghost actor (atlas present): domain refuses naming
+        // actor+field; unlink of a ghost likewise. No mutation.
+        let (dir, _path, mut studio) = stanley_studio("ghost823", None, None, true);
+        let mut state = synced_state(&studio);
+        let doc_before = studio.doc.clone();
+        let json_before = studio.json.clone();
+        let err = commit_link_stanley(&mut state, &mut studio, "ghost").unwrap_err();
+        assert!(
+            err.contains("ghost") && err.contains("editor.Sprite2D.clip"),
+            "{err}"
+        );
+        let err = commit_unlink_stanley(&mut state, &mut studio, "ghost").unwrap_err();
+        assert!(err.contains("ghost"), "{err}");
+        assert_eq!(studio.doc, doc_before);
+        assert_eq!(studio.json, json_before);
+        assert!(state.undo_stack.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atlas_resolution_finds_stanley_subdir_and_reports_absent() {
+        // Shipped Islas layout: movimiento.png under
+        // resources/stanley/. Absent reports None (link refuses).
+        let dir = tmp_project("atlasres823");
+        assert!(resolve_atlas_path(&dir, RUN_ATLAS_ASSET).is_none());
+        fs::create_dir_all(dir.join("resources/stanley")).unwrap();
+        fs::write(dir.join("resources/stanley/movimiento.png"), b"PNG").unwrap();
+        assert_eq!(
+            resolve_atlas_path(&dir, RUN_ATLAS_ASSET),
+            Some(dir.join("resources/stanley/movimiento.png"))
+        );
+        let (key, path) = atlas_file_key(&dir, RUN_ATLAS_ASSET);
+        assert_eq!(path, dir.join("resources/stanley/movimiento.png"));
+        assert!(
+            key.contains("movimiento.png") && !key.ends_with("missing"),
+            "{key}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Twin scene: Stanley unlinked, Roto irregular over the
+    /// atlas gate, atlas bytes under resources/stanley/.
+    fn twin_stanley_project() -> (PathBuf, PathBuf) {
+        let dir = tmp_project("twinstanley823");
+        fs::write(dir.join("project.json"), "{}").unwrap();
+        fs::create_dir_all(dir.join("resources/stanley")).unwrap();
+        fs::write(dir.join("resources/stanley/movimiento.png"), b"PNG").unwrap();
+        let roto = AnimationClip {
+            name: "Roto".to_owned(),
+            atlas: "movimiento.png".to_owned(),
+            frames: vec![AtlasRect {
+                x: 1200,
+                y: 0,
+                w: 160,
+                h: 128,
+            }],
+            frame_duration_ms: 50,
+            loop_: true,
+            markers: Vec::new(),
+            frame_durations_ms: Vec::new(),
+        };
+        let scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "entities": [{
+                "id": "player", "name": "Stanley",
+                "components": [
+                    {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": 0.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "stanley.png", "anchor": "BottomCenter"}},
+                ]
+            }],
+            "animation_clips": [serde_json::to_value(&roto).unwrap()],
+        });
+        let path = dir.join("scenes/room.scene.json");
+        fs::write(&path, scene.to_string()).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn native_space3_stanley_link_play_and_unlink() {
+        // UI-S13/S14 through the real input/refresh surface:
+        // amber warning + gate blocker visible, click-link,
+        // play/step/speed over Correr, click-unlink back to
+        // static stanley.png, space round-trip keeps rows.
+        let (dir, scene) = twin_stanley_project();
+        let mut app = twin_app(&scene);
+        app.update();
+        tap_key(&mut app, KeyCode::Digit3);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<super::super::ActiveSpace>().0,
+            super::super::StudioSpace::Animation
+        );
+        assert!(panel_state(&app).stanley_rows[0].unlinked());
+        assert_eq!(panel_state(&app).gate_lines.len(), 1);
+        assert!(
+            panel_state(&app).gate_lines[0].contains("Roto"),
+            "{:?}",
+            panel_state(&app).gate_lines
+        );
+        assert_eq!(
+            find_buttons(&mut app, &Kind::LinkStanley("player".to_owned())).len(),
+            1
+        );
+        let link_btn = find_button(&mut app, &Kind::LinkStanley("player".to_owned()));
+        click_entity(&mut app, link_btn);
+        app.update();
+        app.update();
+        assert_eq!(panel_state(&app).selected.as_deref(), Some("Correr"));
+        assert_eq!(
+            panel_state(&app).selected_clip().unwrap().atlas,
+            RUN_ATLAS_ASSET,
+            "playback uses the linked atlas"
+        );
+        assert_eq!(
+            find_buttons(&mut app, &Kind::UnlinkStanley("player".to_owned())).len(),
+            1
+        );
+        assert_eq!(
+            find_buttons(&mut app, &Kind::LinkStanley("player".to_owned())).len(),
+            0
+        );
+        {
+            let studio = app.world().resource::<super::super::super::Studio>();
+            assert!(find_unlinked_stanley_refs(&studio.doc).is_empty());
+        }
+        assert_eq!(
+            panel_state(&app).gate_lines.len(),
+            1,
+            "unrelated Roto blocker stays visible, source preserved"
+        );
+        // UI-S14 transport: play, pause, step, vary speed.
+        tap_key(&mut app, KeyCode::Space);
+        assert!(panel_state(&app).transport.playing);
+        tap_key(&mut app, KeyCode::Space);
+        assert!(!panel_state(&app).transport.playing);
+        tap_key(&mut app, KeyCode::ArrowRight);
+        assert_eq!(panel_state(&app).frame_index(), Some(1));
+        let fast = find_button(&mut app, &Kind::Speed(4));
+        click_entity(&mut app, fast);
+        assert_eq!(panel_state(&app).transport.monitor_speed, 2.0);
+        // Deactivate: binding cleared, stanley.png recovered.
+        let unlink_btn = find_button(&mut app, &Kind::UnlinkStanley("player".to_owned()));
+        click_entity(&mut app, unlink_btn);
+        app.update();
+        app.update();
+        {
+            let studio = app.world().resource::<super::super::super::Studio>();
+            assert_eq!(find_unlinked_stanley_refs(&studio.doc).len(), 1);
+            assert_eq!(
+                studio.json["entities"][0]["components"][1]["values"]["asset"],
+                json!("stanley.png")
+            );
+            assert!(
+                studio.json["entities"][0]["components"][1]["values"]
+                    .get("clip")
+                    .is_none()
+            );
+            assert!(
+                studio.doc.animation_clip("Correr").is_some(),
+                "definition survives unlink"
+            );
+        }
+        assert!(panel_state(&app).stanley_rows[0].unlinked());
+        assert_eq!(
+            find_buttons(&mut app, &Kind::LinkStanley("player".to_owned())).len(),
+            1
+        );
+        tap_key(&mut app, KeyCode::Digit1);
+        tap_key(&mut app, KeyCode::Digit3);
+        app.update();
+        assert!(panel_state(&app).stanley_rows[0].unlinked());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -245,6 +245,15 @@ fn sprite_depth(index: usize, count: usize) -> f32 {
 mod native_sprite_projection;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_sprite_projection::{NativeSpritePlugin, project_window_sprites};
+/// TASK-823 (E3-02 window leg): the play-window bin consumes the
+/// integrated Stanley link service + export gate from here; the
+/// module above stays private, only these names widen.
+#[cfg(not(target_arch = "wasm32"))]
+pub use native_sprite_projection::{
+    RUN_ATLAS_ASSET, RUN_CLIP_NAME, SPRITE_CLIP_FIELD, STANLEY_SPRITE_ASSET,
+    find_unlinked_stanley_refs, link_stanley_run_clip, run_clip_export_blockers,
+    unlink_stanley_clip,
+};
 
 // Registered only by `start_engine` (wasm32); the allow keeps native
 // `--lib` checks free of the import warning that cfg(wasm32) causes.
