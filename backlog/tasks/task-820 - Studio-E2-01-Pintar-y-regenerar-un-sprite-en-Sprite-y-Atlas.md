@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-02T02:32:49Z'
+updated_date: '2027-01-02T03:03:53Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -102,6 +102,24 @@ created: 2027-01-02T02:32:49Z
 ---
 
 Claim R07 reopen (native window leg) on branch mcode/task-820 (base a32c41c=origin/main) in isolated worktree /var/tmp/mcode-820. Reserve: NEW module crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (space-2 panel, own state/logic/tests) + minimal bounded registration in studio_ui.rs (mod decl, panel swap at the SpriteAtlas shell site, input branch/params). Consume-only: editor-application sprite_cli regenerate/load + editor-model SpriteSession/SpriteOp. Untouched: studio.rs, room_camera.rs, editor-application/editor-model sprite+atlas domain, other lanes (817b studio_ui regions, 822 animation, 824 rigging). No push. No close: native-studio acceptance (UI-T01..T09) pending independent verification.
+
+---
+
+created: 2027-01-02T03:03:53Z
+
+---
+
+Evidence R07 native-space-2 lane (candidate 9f36618 claim, ffea381 feat, eb774b4 refactor; base a32c41c=origin/main). No push, no close; AC boxes unchecked; native-studio acceptance pending independent verification.
+
+What changed: NEW module crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (1791 lines incl. 8 tests) owns space 2: session-backed panel over the selected entity's sidecar (resources/ convention via default_sidecar_path), checker-composited canvas ImageNode, mouse strokes (preview_stroke while dragging, commit as ONE history entry on release inside, cancel whole on release outside), keyboard cursor + P/E dabs, palette swatches (doc palette else fallback six) with active border, frame/layer nav, eye toggle, sprite undo/redo, Regenerate (diff vs loaded base -> sprite_cli::regenerate_sprite_frame with expected_revision; identity = sidecar path conserved; rejections name the path and leave PNG+sidecar untouched), Reload. studio_ui.rs registration only: 10 hunks / +123-4 (mod decl, State insert in setup, panel swap at the SpriteAtlas shell site, InputRes ResMut+identity, input params, tools-loop Button branch, SpriteAtlas arm before the generic space return). Untouched: studio.rs, room_camera.rs, editor-application/editor-model domain (consume-only), spaces 3/4 shells.
+
+Tests (bld rust, TMPDIR=/var/tmp/mcode-820-tmpdir, CARGO_TARGET_DIR=worktree target): bin play-window suite 102/102 (94 pre-existing incl. 819 space tests + 8 new: pointer_pixel, segment_cells, stroke preview/cancel/commit-one-entry, pending_ops replay+undo-shrink, display checker/cursor, load missing/broken/derived/empty, regenerate roundtrip+negative-keeps-PNG, App twin keyboard paint+regenerate+negative reload). clippy: no warnings in changed files. rustfmt clean on both files. No PipelineK run (per lane scope).
+
+Live window PASS legs (podman localhost/mcode-live, Xvfb :99 1280x800, never host DISPLAY; worktree debug binary; fixture = copy of proyecto-1280 + hero entity 64x48 sidecar in /var/tmp/mcode-820-tmpdir/proyecto820): screenshots capturas820/820kb-space2-hero.png (panel renders, hero loaded, canvas+palette), 820kb-regenerado.png (status Regenerado with revision/pixels), 820ms-trazo-raton.png (mouse drag stroke along canvas row). Disk-verified: retouch row0 x0-1 magenta after keyboard paint (P, Right, P) + R regenerate; row0 x0-13 continuous magenta after mouse drag + R; base layer pixel intact; hero.png rewritten as real PNG (single-frame in place). ASCII fix after first shots (default font lacks middot/times glyphs) re-verified in mouse run.
+
+NOT_RUN / gaps (AC5 stays open; never counted PASS): UI-T01 clip explorer 17 clips NOT_RUN (info line shows doc tags only; atlas manifest/clip wiring pending); UI-T02 wrap cell strip NOT_RUN (prev/next + counter only, no absolute atlas index); UI-T04 atlas crop/use inspector NOT_RUN; UI-T05 swatch-click live leg NOT_RUN (tint/border logic in input loop, keyboard paint verified); UI-T07 eraser live leg NOT_RUN (wired, domain-tested); UI-T08 eye-toggle live leg NOT_RUN (wired); UI-T09 Escena representation refresh NOT_RUN (canvas/sidecar/PNG disk PASS; loader texture cache/B04 lane may show stale sprite until reload); REF-ASE-03 fill, REF-ASE-07 symmetry, REF-ASE-08 tags UI, REF-ASE-12 selection UI, REF-ASE-06 dup/move, REF-ASE-05 opacity NOT_RUN in this panel (domain/service legs pre-existing); F-key fit not bound in space 2 (zoom buttons/keys instead); brush fixed 1px; multi-frame sheet rewrite NOT_RUN (frame PNG beside sidecar; sheet repack is TASK-821); literal 160x128 celda-24/25 fixture NOT_RUN (64x48 live fixture).
+
+Merge risks: 817b (studio_ui.rs setup/input regions overlap my 10 hunks; module file disjoint - keep both registrations and my arm before the generic space return on rebase); 822/824 add sibling modules studio_spaces/* with analogous arms beside mine (names are module-scoped, no collision expected). Revert: git revert eb774b4 ffea381 9f36618. Tmpdirs: /var/tmp/mcode-820 (worktree+target), /var/tmp/mcode-820-tmpdir (TMPDIR, capturas820, proyecto820, drive820.sh; podman needed :z relabels on glibc/tmpdir mounts and absolute worktree binary path).
 
 ---
 <!-- COMMENTS:END -->
