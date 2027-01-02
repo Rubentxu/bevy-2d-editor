@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:00Z'
-updated_date: '2027-01-02T03:09:21Z'
+updated_date: '2027-01-02T03:28:55Z'
 labels:
   - studio-nativo
   - studio-e4-01
@@ -103,6 +103,25 @@ created: 2027-01-02T03:09:21Z
 ---
 
 Claim mcode-824 R07 (worktree /var/tmp/mcode-824, rama mcode/task-824, base origin/main ffb9fa6). Reserva lane espacio 4 Rigging: modulo NUEVO crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (panel+tests) + registro minimo en studio_ui.rs (decl, recurso RiggingState en setup, brazo input/tools). Solo consumo de RigService/RigOp/dominio rig_studio; prohibidos studio.rs, room_camera.rs, dominio rig/bone_clip salvo consumo, sprite_atlas.rs, animation.rs y otros worktrees. Sin push ni cierre: aceptacion native-studio (UI-R01..R15, AC6) pendiente de verificacion independiente.
+
+---
+
+author: mcode-goal
+created: 2027-01-02T03:28:55Z
+
+---
+
+Evidencia R07 espacio 4 Rigging (sin cierre; aceptacion native-studio pendiente). Candidato mcode/task-824 sobre origin/main ffb9fa6: ae28d1b claim + d52cd30 feat, sin push. Modulo nuevo crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (+1056: panel, estado, 6 tests propios); studio_ui.rs +66/-3 solo registro (decl, RiggingState en setup, rigging_shell() en vez de shell Rigging, brazo en input/tools). studio.rs/room_camera.rs/dominio rig intactos (solo consumo RigService/RigOp).
+
+Que hace: en Rigging (tecla 4), lista de huesos del guardián (nombre+id, seleccionada en teal), lectura evaluada (padre, rot efectiva, ambito, mundo FK), botones Rot +-0.01, X/Y +-1, Modo Pose/Clave, Base, Restaurar punto, Invertir flexión; teclado flechas (arriba/abajo hueso, izq/der rotación, Shift x10). Cada ajuste = RigOp por RigService confirmado como transacción SetRigStudioState (historial compartido, undoable); clave rig_studio del envelope JSON resincronizada desde el documento tras commit/undo (Save conserva el rig). Rechazo = error en panel, documento intacto.
+
+Verificación: bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-824-tmpdir, alsa-shim via tools/alsa-shim.sh. cargo test -p editor-bevy --bin play-window rigging = 6 passed (lista+click chest; flechas chest 0.23 con coherencia doc=JSON=readout y descendiente movido; clave walk key01 sin tocar pose; negativo ghost conserva revision; sin-rig panel vacío sin mutar; undo restaura reposo). Suite completa bin = 103 passed. rustfmt --check limpio en tocados. Clippy bin focal (RUSTFLAGS -A never_loop) Finished, 0 hallazgos en tocados; --tests bloqueado por denies preexistentes ajenos (scene_instance_resync, logic_evaluator), no tocados. Sin PipelineK (puerta del integrador).
+
+Ventana viva (podman localhost/mcode-live, Xvfb :99 1280x800, nunca DISPLAY del host; proyecto rig824 = copia de examples/lumi/gui/project con project.json minimo): drive-rig-final3.sh: tecla 4, clic Chest (284,166), 23 pulsaciones Rot+01 -> log 'studio: rig pose chest rot 0.01..0.23' rev=6eaa974b, clic Save rev=e8cd13a8. Capturas en /var/tmp/mcode-824-tmpdir/live/capturas/: rig824c-escena.png 1c8b57c1, rig824c-rigging.png fff84a2a (17 huesos, pelvis rot 0.00 mundo (200.0,-140.6)), rig824c-chest.png 09c7b95d (chest, padre spine_0, rot 0.00), rig824c-pose023.png a3f0e820 ('chest · rot 0.23 rad · pose · mundo (200.0,-125.2)', 'pose chest rot 0.23 aplicado'), rig824c-guardado.png eecc6793. Leido de vuelta en el JSON guardado: instancia seleccionada biped_rig_default_instance con unico override chest rotation_rad=0.23000003; molino_inst intacta. Pata teclado viva adicional (drive-rig-final.sh, primer clic errado documentado y corregido por escaneo de pixeles): 23x ArrowRight -> pelvis rot 0.23 aplicado y guardado.
+
+Huecos por fila (nunca PASS falso; AC6 sigue abierto): UI-R01 visible PASS viva, ciclo teclado implementado sin ejercitar en vivo; UI-R02 seleccion espacial en lienzo/zoom NOT_RUN (sin picking en canvas, el shell ocupa el centro); UI-R03 NOT_RUN para Correr/Isla (depende TASK-822; botones X/Y presentes sin ejercitar); UI-R04 clave key01 PASS headless, en vivo patrulla/Correr NOT_RUN (sin transporte); UI-R05 Reposo-editable AUSENTE en panel (sin boton Modo Reposo; Base solo lectura textual de reposo); UI-R06 precedencia pose/clave PASS headless, reposo pendiente; UI-R07 Base textual PASS, overlay de lineas violeta pendiente; UI-R08 Restaurar punto implementado (=ClearBonePoseOverride) sin ejercitar en vivo; UI-R09 IK por cadena AUSENTE (sin toggles); UI-R10/R11/R12/R13 IK por arrastre/anillo/transporte pending (sin infraestructura en lienzo); UI-R14 Invertir flexión implementado (InvertIkBend) sin ejercitar (efector lumi no confirmado); UI-R15 transporte de poses AUSENTE. AC1 parcial (arbol si, lienzo no), AC2 NOT_RUN Correr (equivalente biped/lumi vivo), AC3 PASS headless+save/readback vivo (reapertura en app no ejercitada), AC4 PASS headless (ciclo ya cubierto en lane previo integrado), AC5 parcial (Base textual; Reposo/IK ventana pending; dominio previo integrado).
+
+Riesgo union 820/822: studio_ui.rs concentrará conflictos textuales en tupla Query de tools (mi allow type_complexity), bloque de params de input y rama else-if de espacios (cada lane su brazo); studio_spaces/ son ficheros distintos sin conflicto. Revert: git revert d52cd30 ae28d1b. Tmpdirs: /var/tmp/mcode-824 (worktree+target+alsa-shim), /var/tmp/mcode-824-tmpdir (TMPDIR, live/ con capturas+proyecto-rig824+drives, clippy-focal*.log). Nada en /tmp por mano.
 
 ---
 <!-- COMMENTS:END -->
