@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:17Z'
-updated_date: '2027-01-02T01:56:20Z'
+updated_date: '2027-01-02T02:07:33Z'
 labels:
   - studio-nativo
   - studio-e1-01
@@ -118,6 +118,14 @@ created: 2027-01-02T01:56:20Z
 ---
 
 Claim lote R07 glifos/encuadre en rama mcode/task-817b (base a32c41c=origin/main) en worktree /var/tmp/mcode-817b, TMPDIR=/var/tmp/mcode-817b-tmpdir, builds con bld. Reserva: studio_ui.rs (fuente por defecto del Studio con glifos completos) + room_camera.rs (fit) + assets/fonts empaquetados; sin tocar studio.rs (borradores) salvo constante compartida justificada si hiciera falta. Fallos vivos: UI-C04 (Animacion/Rot con cuadros por fuente por defecto sin o-grado) y UI-S01 (puerta fuera del lienzo y Stanley semitapado a 1280x800/1440x900). Sin push, sin cierre: AC y delivery-obligations quedan para verificacion nativa en ventana real.
+
+---
+
+created: 2027-01-02T02:07:33Z
+
+---
+
+Evidence R07 glyph fix on branch mcode/task-817b (claim 2019aa5 + fix 3b1394e, base a32c41c=origin/main). No push, no close; AC boxes and delivery-obligations untouched for independent native-studio verification with assessment. UI-C04 fix in studio_ui.rs only (studio.rs untouched): setup now installs the vendored DejaVu Sans (crates/editor-bevy/assets/fonts/DejaVuSans.ttf, 759720 bytes, sha256 ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280, unmodified from Ubuntu noble fonts-dejavu-core in the localhost/mcode-live image, LICENSE-DejaVu.txt alongside) at the default font handle via Option<ResMut<Assets<Font>>>, replacing Bevy embedded FiraMono-subset (ASCII-only; verified by cmap parse: it maps o-acute/U+00F3, degree/U+00B0, times/U+00D7, middle-dot/U+00B7, em-dash/U+2014, arrow/U+2192, plus-minus/U+00B1, i-acute/U+00ED all to .notdef, DejaVu maps every one, and every char of the current window samples). Headless (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-817b-tmpdir): cargo test -p editor-bevy --bin play-window = 97 passed 0 failed (94 baseline + embedded_default_font_covers_current_window_glyphs + setup_installs_vendored_font_at_default_handle + room_camera edit-fit test; B02 counts 35 Tool/5 Chrome/3 Label still asserted green by the existing suite); rustfmt --edition 2024 clean on studio_ui.rs/room_camera.rs; bin build back to the 4 pre-existing studio.rs warnings, 0 in edited files. Live window (podman localhost/mcode-live, Xvfb :99, drive817.sh in tmpdir, no host DISPLAY): /var/tmp/mcode-817b-tmpdir/capturas/f1280-inicial.png (933e11f7) and f1440-inicial.png (c7b5ba1e) show tab "3 Animacion" with o-acute and inspector "Rot 0° Scale 0.63×0.63 · Center · Visible · Sin clip vinculado" with no box glyph anywhere; f1280-anim.png/f1440-anim.png show the Animation shell title likewise. Verdict UI-C04 PASS in live window at 1280x800 and 1440x900 (this lane scope only; UI-C01/C02/C03/C05-C08 rows remain for verification with assessment). NOT_RUN: PipelineK gates (integrator). Same commit also carries the TASK-818 UI-S01 camera fit. Revert: git revert 3b1394e. Tmpdirs: /var/tmp/mcode-817b (worktree+target), /var/tmp/mcode-817b-tmpdir (captures, project copies, glibc copy, logs).
 
 ---
 <!-- COMMENTS:END -->

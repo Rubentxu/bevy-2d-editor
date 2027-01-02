@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:19:35Z'
-updated_date: '2027-01-02T01:56:25Z'
+updated_date: '2027-01-02T02:07:34Z'
 labels:
   - studio-nativo
   - studio-e1-02
@@ -115,6 +115,14 @@ created: 2027-01-02T01:56:25Z
 ---
 
 Claim lote R07 glifos/encuadre en rama mcode/task-817b (base a32c41c=origin/main, misma rama que TASK-817) en worktree /var/tmp/mcode-817b, TMPDIR=/var/tmp/mcode-817b-tmpdir, builds con bld. Reserva: room_camera.rs (fit con descuento de paneles laterales reales 204+264, constante compartida con el layout de studio_ui.rs) + studio_ui.rs solo en esa constante y la fuente por defecto; sin tocar studio.rs (borradores). Fallo vivo UI-S01: a 1280x800 y 1440x900 la puerta (270,-102) queda fuera del lienzo visible y Stanley nace semitapado por Hierarchy. Sin push, sin cierre: filas UI-C09..UI-S11 quedan para verificacion nativa en ventana real.
+
+---
+
+created: 2027-01-02T02:07:34Z
+
+---
+
+Evidence R07 framing fix on branch mcode/task-817b (claim 2019aa5 + fix 3b1394e, base a32c41c=origin/main). No push, no close; AC boxes and delivery-obligations untouched for independent native-studio verification with assessment. UI-S01 fix in room_camera.rs + shared constants: HIERARCHY_PANEL_WIDTH=204 and INSPECTOR_PANEL_WIDTH=264 now live once in room_camera (pub(super)) and the studio_ui layout consumes them for its fixed side panels, so fit and layout cannot drift; justified because edit fit must discount exactly the in-flow panels on screen. fit() in Edit discounts panels+24px horizontally (was 24px total) and centres the room on the canvas between the panels (canvas centre is (204-264)/2=-30px from window centre, camera centre shifts +30*scale in world x), instead of centring on the window under Hierarchy/Inspector. Play framing unchanged (no discount, room centre). Consequence pinned by test: a 640-wide room at 960x640 now returns no edit fit (manual pan/zoom from origin) rather than a fit hiding it under panels. studio.rs draft logic untouched; no Action or B02 count change (35 Tool/5 Chrome/3 Label asserted green). Headless (bld rust, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-817b-tmpdir): cargo test -p editor-bevy --bin play-window = 97 passed 0 failed, including new edit_fit_discounts_side_panels_and_centers_on_canvas (muelle 640x384 at 1280x800 and 1440x900: scale from panel-discounted available, door at (270,-102) half-width 28 and Stanley at (-270,-116) half-width 32 both fully between canvas edges 204 and W-264, room centre on canvas centre); small_rooms test now pins the Play contract; rustfmt clean. Live window (podman localhost/mcode-live, Xvfb :99, drive817.sh, no host DISPLAY): /var/tmp/mcode-817b-tmpdir/capturas/f1280-inicial.png (933e11f7) Stanley complete clear of Hierarchy at rest; f1280-goal.png (1eb861ef) Goal row click selects goal, inspector "Goal (goal) X 270.0 Y -102.0", door with turquoise selection corners fully inside canvas left of Inspector; f1440-inicial.png (c7b5ba1e) and f1440-goal.png (e3f4826e) same verdict at 1440x900. Verdict UI-S01 PASS in live window at both resolutions (this lane scope only; UI-C09-C12/UI-S02-S11 rows remain for verification with assessment). NOT_RUN: PipelineK gates (integrator). Revert: git revert 3b1394e. Tmpdirs: /var/tmp/mcode-817b, /var/tmp/mcode-817b-tmpdir.
 
 ---
 <!-- COMMENTS:END -->
