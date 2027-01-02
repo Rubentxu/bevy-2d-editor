@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-02T06:09:00Z'
+updated_date: '2027-01-02T06:32:14Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -88,6 +88,14 @@ created: 2027-01-02T06:09:00Z
 ---
 
 Claim R07 ventana (2a pasada): worktree /var/tmp/mcode-821 rama mcode/task-821 sobre 5139061 (origin/main). Reserva: sprite_atlas.rs (flujo repack preview/confirm/verify/undo) + 1 token en studio_ui.rs (&mut Studio para mutar doc vivo). Consume atlas_repack E2-02 sin tocarlo. Sin cierre: assessment pendiente.
+
+---
+
+created: 2027-01-02T06:32:14Z
+
+---
+
+Evidencia ventana R07 (2a pasada, SIN cierre; assessment pendiente): commit 6671be7 sobre 5139061 en mcode/task-821. Flujo en espacio 2 (sprite_atlas.rs +689/-8 aprox, studio_ui.rs 1 token &s->&mut s): vista previa pura guardada (tokens CAS del servicio atlas_repack E2-02, sin tocarlo), ciclo de margen candidato 0/2/8/12/16 (UI-T15), confirmacion con remapeo por identidad y verificacion de referencias (ningun clip roto), deshacer/rehacer repack de una accion; errores nombran causa sin tocar atlas/archivos. Tests: focales sprite_atlas 10/10 (nuevos: preview pura sin cambios en disco/doc, confirm conserva refs/duracion/marcador y undo/redo exactos, negativo clip editado entre preview y confirm nombrando correr, sin-atlas, confirm sin preview, ref colgante nombrada); binario play-window completo 129/129; clippy --no-deps sin avisos nuevos en el archivo (error clippy preexistente en editor-model atlas.rs:1745, no introducido). Ventana real podman Xvfb 1280x800 (metodo drive*.sh, DISPLAY :99 en contenedor): capturas 821-preview (margen 8: 2/2 piezas se mueven, correr afectado, ocupacion 87.7->70.4), 821-confirmado (refs verificadas 2/2), 821-deshecho, 821b-* con CLICS de raton reproduciendo los hashes de teclado; borrador en disco post-rehecho: padding 8 y ambos fotogramas de correr resuelven en el plan, duracion 50 y marcador paso intactos (escena sin guardar hasta Save, por diseno). Huecos para assessment (obligaciones NO cubiertas en ventana, nunca PASS): UI-T10/T11 pivote de celda e inspector (sin campos ni arrastre en espacio 2), UI-T12 alternancia Celda/Lamina (sin vista lamina), UI-T14 recorte alfa sin control nativo, UI-T17 seleccion de pieza, UI-T18 inspector de reconstruccion, UI-T19 regresar a la fuente; PARCIALES: UI-T13 (preview numerica sin vista de composicion), UI-T15 (margen unico candidato, no por clip), UI-T16 (ocupacion en preview, sin inspector de area), UI-T20 cubierto como mecanismo (undo/redo repack; el Ctrl+Z de sprite no revierte el repack, por diseno AC2). Riesgos de union: 823 comparte claves animation_clips/atlas_studio (mi espejo escribe ambas desde extension_data; union textual baja si 823 no toca sprite_atlas tick) y cambios en el helper twin_project de este archivo; 825 si altera PackOptions/fuentes, la preview rechaza nombrando la causa. Tmpdirs: /var/tmp/mcode-821-tmpdir (live-tmpdir con capturas y proyecto).
 
 ---
 <!-- COMMENTS:END -->
