@@ -309,14 +309,14 @@ fn display_pixels(flat: &[RgbaPixel], w: u32, h: u32, cursor: Option<(u32, u32)>
             out.extend_from_slice(&[255, 0, 255, 255]);
             continue;
         }
-        let checker: u8 = if ((x / cell) + (y / cell)) % 2 == 0 {
+        let checker: u8 = if ((x / cell) + (y / cell)).is_multiple_of(2) {
             205
         } else {
             145
         };
         let a = px[3] as f32 / 255.0;
-        for c in 0..3 {
-            out.push((px[c] as f32 * a + checker as f32 * (1.0 - a)).round() as u8);
+        for ch in px.iter().take(3) {
+            out.push((*ch as f32 * a + checker as f32 * (1.0 - a)).round() as u8);
         }
         out.push(255);
     }
@@ -1373,12 +1373,14 @@ mod tests {
 
     #[test]
     fn stroke_preview_cancel_is_clean_commit_is_one_entry() {
-        let mut st = State::default();
-        st.session = Some(SpriteSession::new(make_doc()));
-        st.frame = 1;
-        st.layer = 1;
-        st.tool = Tool::Pencil;
-        st.color = [255, 0, 255, 255];
+        let mut st = State {
+            session: Some(SpriteSession::new(make_doc())),
+            frame: 1,
+            layer: 1,
+            tool: Tool::Pencil,
+            color: [255, 0, 255, 255],
+            ..Default::default()
+        };
         let before = st.session.as_ref().unwrap().clone();
         let dabs: Vec<SpriteOp> = segment_cells((0, 0), (2, 0))
             .into_iter()
