@@ -2562,6 +2562,29 @@ mod tests {
     }
 
     #[test]
+    fn new_clip_creates_selects_and_undoes() {
+        // AC1 create: generated unique name, one frame copied
+        // from the current frame, becomes selection at 01.
+        let clips = json!([serde_json::to_value(correr_clip()).unwrap()]);
+        let (dir, _path, mut studio) = scratch_studio("newclip", clips);
+        let mut state = synced_state(&studio);
+        seek_frame_silent(&mut state, 2).unwrap();
+        let msg = commit_new_clip(&mut state, &mut studio).unwrap();
+        assert!(msg.contains("clip1"), "{msg}");
+        finish_commit(&mut state, &mut studio, msg);
+        let created = studio.doc.animation_clip("clip1").unwrap();
+        assert_eq!(created.frames.len(), 1);
+        assert_eq!(created.frames[0].x, 320, "copies the visible frame 03 rect");
+        assert_eq!(state.selected.as_deref(), Some("clip1"));
+        assert_eq!(state.frame_index(), Some(0));
+        assert!(studio.json["animation_clips"].as_array().unwrap().len() == 2);
+        undo_clip(&mut state, &mut studio).unwrap();
+        assert!(studio.doc.animation_clip("clip1").is_none());
+        assert_eq!(state.selected.as_deref(), Some("Correr"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn seek_is_silent_and_step_wraps_paused() {
         // UI-A03/A04/AC3: seeking over a marker fires nothing;
         // stepping pauses and wraps 01<->12 on a looping clip.
