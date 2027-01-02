@@ -880,6 +880,20 @@ pub(super) struct InputRes<'w> {
     // (optional: twin apps without `setup` simply never open a
     // source from a use).
     source_return: Option<ResMut<'w, SourceReturn>>,
+    // TASK-818 (UI-C08/C09/C10): manual editorial view. The
+    // wheel zoom mutates it here (anchored at the cursor —
+    // `Action::ZoomIn` carries no cursor payload) and the
+    // sidecar poll below reads/writes it; keyboard zoom, pan
+    // and fit keep flowing through dispatch. Optional so twin
+    // apps that never registered the plugin stay inert.
+    view: Option<ResMut<'w, super::super::room_camera::EditorViewState>>,
+    // TASK-818 (UI-C09/C10) union: wheel events and the
+    // frame-transient pan/sidecar locals ride this bundled
+    // SystemParam (SpriteRes/AnimRes/RigRes pattern above) so
+    // the TASK-815+818 union adds no bare `input` parameters.
+    wheels: MessageReader<'w, bevy::input::mouse::MouseWheel>,
+    pan_anchor: Local<'w, Option<Vec2>>,
+    persist: Local<'w, ViewPersistCache>,
 }
 
 // TASK-820 (space 2) canvas query, aliased for readability
@@ -984,6 +998,41 @@ type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h, 'i, 'j> = Query<
     ),
 >;
 
+// TASK-818 (UI-C08) last-persisted-view snapshot: the poll at
+// the top of `input` writes the project sidecar only when the
+// live view moves away from this snapshot, and loads it only
+// on a scene change with no in-session stash entry (the
+// `studio.rs` stash restore always wins inside a session; its
+// first-visit default — the auto-fit — stands for scenes with
+// no sidecar entry, so new scenes are never pre-panned).
+#[derive(Clone, Default)]
+pub(super) struct ViewPersistCache {
+    scene: Option<PathBuf>,
+    pan: Vec2,
+    zoom: f32,
+    manual: bool,
+    grid: bool,
+    primed: bool,
+}
+
+impl ViewPersistCache {
+    fn snapshot(&mut self, view: &super::super::room_camera::EditorViewState) {
+        self.pan = view.pan;
+        self.zoom = view.zoom;
+        self.manual = view.manual;
+        self.grid = view.grid;
+        self.primed = true;
+    }
+
+    fn matches(&self, view: &super::super::room_camera::EditorViewState) -> bool {
+        self.primed
+            && self.pan == view.pan
+            && self.zoom == view.zoom
+            && self.manual == view.manual
+            && self.grid == view.grid
+    }
+}
+
 // TASK-818 adds typed-text + panel-hover params (9 total):
 // the input arbitration reads/writes them in one pass.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -995,7 +1044,7 @@ pub(super) fn input(
     mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
-    camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
+    camera: Query<(&Camera, &GlobalTransform, &Projection), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     sprites: Query<(&SceneStableId, &Transform, &Sprite, &Anchor, &Visibility)>,
     // TASK-820/TASK-822/TASK-824: bundled panel params
@@ -1013,7 +1062,51 @@ pub(super) fn input(
         mut images,
         identity,
         mut source_return,
+        mut view,
+        mut wheels,
+        mut pan_anchor,
+        mut persist,
     } = res;
+    // TASK-818 (UI-C08): sidecar poll, deliberately before
+    // every early return below (Playing, other spaces, field
+    // edits, quitting) so the latest manual view reaches disk
+    // in the same frame the window closes. Writes happen only
+    // on change; loads only on a scene change whose document
+    // has no in-session stash entry, which is exactly the
+    // first-visit case `studio.rs` otherwise resets to the
+    // auto-fit. No project root (twin apps) means no disk I/O.
+    if let Some(view) = view.as_deref_mut() {
+        let project_dir = identity.as_ref().map_or_else(
+            || {
+                s.scene_path
+                    .parent()
+                    .and_then(|scenes| scenes.parent())
+                    .map(|root| root.to_path_buf())
+                    .unwrap_or_default()
+            },
+            |identity| identity.project_dir.clone(),
+        );
+        if !project_dir.as_os_str().is_empty() {
+            let scene = s.scene_path.clone();
+            if persist.scene.as_deref() != Some(scene.as_path()) {
+                if !s.view_stash.contains_key(&scene)
+                    && let Some(saved) =
+                        super::super::room_camera::load_persisted_view(&project_dir, &scene)
+                {
+                    *view = saved;
+                }
+                persist.scene = Some(scene);
+                persist.snapshot(view);
+            } else if !persist.matches(view) {
+                if let Err(e) =
+                    super::super::room_camera::store_persisted_view(&project_dir, &scene, view)
+                {
+                    eprintln!("studio: editorial view not persisted: {e}");
+                }
+                persist.snapshot(view);
+            }
+        }
+    }
     // TASK-822: in Animacion the panel owns typed text (its
     // exposure/marker/rename fields); `animation::tick`
     // drains the messages there, so they never reach the
@@ -1058,6 +1151,11 @@ pub(super) fn input(
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let key = |k| keys.just_pressed(k);
     let click = mouse.just_pressed(MouseButton::Left);
+    // TASK-818 (UI-C09): releasing the middle button ends the
+    // hand pan; the next press re-anchors from its own pixel.
+    if mouse.just_released(MouseButton::Middle) {
+        *pan_anchor = None;
+    }
     // History availability (UI-C14): empty directions render dimmed.
     // TASK-817: draft recovery and recents dim the same way
     // when there is nothing to recover/open.
@@ -1080,6 +1178,48 @@ pub(super) fn input(
     // owns the keyboard (digits type numbers there), and
     // during a canvas gesture.
     let active_space = space.as_ref().map_or(StudioSpace::Scene, |s| s.0);
+    // TASK-818 (UI-C10): wheel over the canvas zooms, anchored
+    // at the cursor when the camera resolves it (centred
+    // otherwise). One notch (one line) is the keyboard ZoomIn
+    // step, x1.25; pixel-unit wheels divide by the conventional
+    // 100px-per-line. The events are always drained first, so
+    // a turn in a guarded state (Playing, another space, a
+    // field edit, help, over a side panel, mid entity-gesture)
+    // can never fire late. Zoom mutates only the editorial
+    // view — entities and the document stay untouched, and
+    // =/-/F/buttons keep their dispatch paths intact.
+    let wheel_lines: f32 = wheels
+        .read()
+        .map(|e| {
+            if e.unit == bevy::input::mouse::MouseScrollUnit::Line {
+                e.y
+            } else {
+                e.y / 100.0
+            }
+        })
+        .sum();
+    if wheel_lines != 0.0
+        && *mode != PlayMode::Playing
+        && active_space == StudioSpace::Scene
+        && !editing
+        && !help_open
+        && !panel_hovered
+        && s.gesture.is_none()
+        && let Some(view) = view.as_deref_mut()
+    {
+        let factor = 1.25f32.powf(wheel_lines.clamp(-10.0, 10.0));
+        let anchor = windows
+            .single()
+            .ok()
+            .and_then(|window| window.cursor_position())
+            .and_then(|cursor| {
+                let (camera, transform, _) = camera.single().ok()?;
+                let world = camera.viewport_to_world_2d(transform, cursor).ok()?;
+                Some(world - transform.translation().truncate())
+            })
+            .unwrap_or(Vec2::ZERO);
+        view.zoom_at(factor, anchor);
+    }
     let mut clicked = None;
     let mut tab_clicked = None;
     let mut sprite_clicked = None;
@@ -1518,7 +1658,7 @@ pub(super) fn input(
                 .ok()
                 .and_then(|window| window.cursor_position())
                 .and_then(|cursor| {
-                    let (camera, transform) = camera.single().ok()?;
+                    let (camera, transform, _) = camera.single().ok()?;
                     camera.viewport_to_world_2d(transform, cursor).ok()
                 })
                 .unwrap_or(Vec2::ZERO);
@@ -1597,7 +1737,7 @@ pub(super) fn input(
             let Some(cursor) = window.cursor_position() else {
                 return;
             };
-            let Ok((camera, transform)) = camera.single() else {
+            let Ok((camera, transform, _)) = camera.single() else {
                 return;
             };
             let Ok(world_pos) = camera.viewport_to_world_2d(transform, cursor) else {
@@ -1607,12 +1747,60 @@ pub(super) fn input(
         } else {
             return;
         }
+    } else if mouse.pressed(MouseButton::Middle) {
+        // TASK-818 (UI-C09): hand pan with the middle button
+        // (paridad E1-02: «Arrastrar con mano o botón
+        // central»). It runs after the entity-gesture branch
+        // and before the left-click pick, so it can never
+        // start or join an entity drag: left-drag on an entity
+        // still moves it (UI-S08), left-drag on empty canvas
+        // still grabs whatever entity is under the cursor, and
+        // this gesture only ever dispatches PanBy — entities,
+        // documents and history stay untouched. Alt+arrows pan
+        // in the final branch remains the keyboard twin. The
+        // press frame only anchors (a middle click without
+        // motion must not seize the manual view); a press that
+        // starts over a side panel never anchors, while an
+        // anchored drag continues across panels like a grabbed
+        // canvas. Gesture documented for users in the F1 help
+        // line (studio.rs status) — see the TASK-818 evidence.
+        let Ok(window) = windows.single() else {
+            return;
+        };
+        let Some(cursor) = window.cursor_position() else {
+            return;
+        };
+        if mouse.just_pressed(MouseButton::Middle) {
+            if canvas_blocked_by_panel(panel_hovered, false) {
+                return;
+            }
+            *pan_anchor = Some(cursor);
+            return;
+        }
+        let Some(last) = *pan_anchor else {
+            return;
+        };
+        *pan_anchor = Some(cursor);
+        if help_open {
+            return;
+        }
+        let Ok((_, _, projection)) = camera.single() else {
+            return;
+        };
+        let Projection::Orthographic(ortho) = projection else {
+            return;
+        };
+        Action::PanBy(super::super::room_camera::screen_drag_pan_delta(
+            last,
+            cursor,
+            ortho.scale,
+        ))
     } else if click && !canvas_blocked_by_panel(panel_hovered, s.gesture.is_some()) {
         let Ok(window) = windows.single() else { return };
         let Some(cursor) = window.cursor_position() else {
             return;
         };
-        let Ok((camera, transform)) = camera.single() else {
+        let Ok((camera, transform, _)) = camera.single() else {
             return;
         };
         let Ok(world_pos) = camera.viewport_to_world_2d(transform, cursor) else {
@@ -1648,9 +1836,8 @@ pub(super) fn input(
             return;
         }
         // TASK-818 (UI-C09 dispatch path): Alt+arrows pan the
-        // editorial view instead of moving the entity. The
-        // hand/middle-drag gesture itself stays NOT_RUN live
-        // (no pointer injection in this environment).
+        // editorial view instead of moving the entity — the
+        // keyboard twin of the middle-button hand pan above.
         if keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]) {
             Action::PanBy(dir * 10.0)
         } else {
@@ -2614,5 +2801,218 @@ mod source_from_use_tests {
         );
         assert_eq!(snapshot.position, Some((50.0, 60.0)));
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+// ─── TASK-818 (UI-C08/C09/C10) live-camera tests ────────────
+// Headless twins for the camera gestures the live pass found
+// dead: wheel zoom (was: no handler at all), middle-button
+// hand pan (was: central drag without effect), and the manual
+// view across a restart (was: fit after relaunch). Pointer
+// injection here is message-level (MouseWheel / MouseButtonInput
+// / cursor position), the same surface the live Xvfb pass
+// drives; the pure anchor/delta/sidecar math is pinned in
+// room_camera's own tests.
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    use bevy::input::{
+        ButtonState, InputPlugin,
+        mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel},
+        touch::TouchPhase,
+    };
+    use bevy::window::WindowFocused;
+    use serde_json::json;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    type View = super::super::super::room_camera::EditorViewState;
+
+    fn cam_scratch(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mcode-818cam-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let scenes = dir.join("scenes");
+        fs::create_dir_all(&scenes).unwrap();
+        let actor = |id: &str, name: &str, x: f64, y: f64| {
+            json!({"id": id, "name": name, "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                {"type_id": "editor.Sprite2D", "values": {"asset": "", "color": {"r": 0.2, "g": 0.4, "b": 0.9, "a": 1.0}, "anchor": "Center"}},
+            ]})
+        };
+        let scene = |id: &str, name: &str| {
+            json!({
+                "version": "0.1", "scene_id": id, "name": name,
+                "entities": [actor("p", "Player", -270.0, -116.0), actor("d", "Decoy", 100.0, 50.0)]
+            })
+            .to_string()
+        };
+        let muelle = scenes.join("muelle.scene.json");
+        let plaza = scenes.join("plaza.scene.json");
+        fs::write(&muelle, scene("muelle", "Muelle")).unwrap();
+        fs::write(&plaza, scene("plaza", "Plaza")).unwrap();
+        (dir, muelle, plaza)
+    }
+
+    /// Minimal twin with the editorial view registered and a
+    /// primary window (cursor at 200,200) plus a Camera2d at
+    /// 0.5 world units per pixel — the surfaces `input` reads.
+    fn cam_app(project: &Path, scene_path: &Path) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(InputPlugin);
+        app.add_message::<WindowFocused>();
+        app.add_message::<bevy::window::WindowCloseRequested>();
+        app.add_message::<bevy::window::FileDragAndDrop>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<frame_rate::WindowRate>();
+        app.init_resource::<PlayerWindowState>();
+        app.init_resource::<MatchState>();
+        app.init_resource::<View>();
+        app.insert_resource(PlayMode::Edit);
+        app.insert_resource(super::super::super::resolve_identity(
+            scene_path,
+            Some(project),
+            "Room",
+            "main",
+        ));
+        app.insert_resource(Studio::read(scene_path).unwrap());
+        app.add_systems(Startup, setup);
+        app.add_systems(Update, (input, super::super::apply, refresh).chain());
+        let mut window = Window::default();
+        window.set_cursor_position(Some(Vec2::new(200.0, 200.0)));
+        app.world_mut().spawn((window, PrimaryWindow));
+        app.world_mut().spawn((
+            Camera2d,
+            Projection::Orthographic(OrthographicProjection {
+                scale: 0.5,
+                ..OrthographicProjection::default_2d()
+            }),
+            Transform::default(),
+            GlobalTransform::default(),
+        ));
+        app
+    }
+
+    fn view(app: &App) -> View {
+        app.world().resource::<View>().clone()
+    }
+
+    fn wheel(app: &mut App, lines: f32) {
+        app.world_mut().write_message(MouseWheel {
+            unit: MouseScrollUnit::Line,
+            x: 0.0,
+            y: lines,
+            window: Entity::PLACEHOLDER,
+            phase: TouchPhase::Moved,
+        });
+        app.update();
+    }
+
+    fn set_cursor(app: &mut App, pos: Vec2) {
+        let world = app.world_mut();
+        let mut query = world.query::<&mut Window>();
+        query
+            .single_mut(world)
+            .expect("one primary window")
+            .set_cursor_position(Some(pos));
+    }
+
+    fn button(app: &mut App, state: ButtonState) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Middle,
+            state,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn wheel_zooms_within_limits_without_touching_the_document() {
+        let (project, scene, _) = cam_scratch("wheel");
+        let mut app = cam_app(&project, &scene);
+        app.update();
+        wheel(&mut app, 1.0);
+        let v = view(&app);
+        assert_eq!(v.zoom, 1.25, "one notch is the keyboard step");
+        assert!(v.manual);
+        assert!(
+            !app.world().resource::<Studio>().dirty,
+            "wheel zoom must not dirty the document"
+        );
+        // Saturates at the UI-C10 ceilings, both directions
+        // (each event's line count clamps to ±10, so repeat).
+        wheel(&mut app, 40.0);
+        assert_eq!(view(&app).zoom, 8.0);
+        for _ in 0..3 {
+            wheel(&mut app, -80.0);
+        }
+        assert_eq!(view(&app).zoom, 0.25);
+        assert!(!app.world().resource::<Studio>().dirty);
+    }
+
+    #[test]
+    fn middle_drag_pans_without_touching_the_document() {
+        let (project, scene, _) = cam_scratch("pan");
+        let mut app = cam_app(&project, &scene);
+        app.update();
+        // Press at (200,200): anchor only — a bare middle
+        // click must not seize the manual view.
+        button(&mut app, ButtonState::Pressed);
+        assert!(!view(&app).manual, "anchor frame must not pan");
+        // Drag to (260,180) at 0.5 world/px: the drawing
+        // follows the cursor, centre moves (-30,-10).
+        set_cursor(&mut app, Vec2::new(260.0, 180.0));
+        app.update();
+        let v = view(&app);
+        assert_eq!(v.pan, Vec2::new(-30.0, -10.0));
+        assert!(v.manual);
+        assert!(
+            !app.world().resource::<Studio>().dirty,
+            "pan must not dirty the document"
+        );
+        // Release ends the pan; the view stays where it landed.
+        button(&mut app, ButtonState::Released);
+        set_cursor(&mut app, Vec2::new(400.0, 400.0));
+        app.update();
+        assert_eq!(view(&app).pan, Vec2::new(-30.0, -10.0));
+    }
+
+    #[test]
+    fn manual_view_survives_a_restart_via_the_project_sidecar() {
+        let (project, scene, plaza) = cam_scratch("persist");
+        let scene_before = fs::read(&scene).unwrap();
+        {
+            let mut app = cam_app(&project, &scene);
+            app.update(); // prime the sidecar poll snapshot
+            {
+                let mut v = app.world_mut().resource_mut::<View>();
+                v.pan = Vec2::new(10.0, -5.0);
+                v.zoom = 2.5;
+                v.manual = true;
+                v.grid = true;
+            }
+            app.update(); // poll persists the changed view
+            assert!(
+                project.join(".bevy-studio-view.json").exists(),
+                "sidecar must exist after a manual view change"
+            );
+        }
+        // Simulated restart: fresh app, same project on disk.
+        let mut app = cam_app(&project, &scene);
+        app.update();
+        let v = view(&app);
+        assert_eq!(v.pan, Vec2::new(10.0, -5.0));
+        assert_eq!(v.zoom, 2.5);
+        assert!(v.manual && v.grid);
+        assert_eq!(
+            fs::read(&scene).unwrap(),
+            scene_before,
+            "the scene JSON itself is never rewritten by view persistence"
+        );
+        // A scene with no entry still opens on the auto-fit.
+        let mut fresh = cam_app(&project, &plaza);
+        fresh.update();
+        let v = view(&fresh);
+        assert!(!v.manual && v.zoom == 1.0 && v.pan == Vec2::ZERO);
     }
 }

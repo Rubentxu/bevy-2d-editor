@@ -5,6 +5,7 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 use editor_bevy::PlayMode;
 use editor_bevy::visual_interpolation::VisualInterpolationState;
+use std::path::{Path, PathBuf};
 
 #[derive(Resource)]
 pub(super) struct RoomBounds(Rect);
@@ -55,6 +56,24 @@ impl EditorViewState {
         self.manual = true;
     }
 
+    /// Zoom by `factor` keeping the world point at
+    /// `anchor_offset` (cursor world position minus the camera
+    /// centre) under the cursor (UI-C10 wheel zoom): the centre
+    /// moves toward that point by `offset * (1 - old/new)`, so
+    /// a zoom-in at the cursor keeps the cursor anchored.
+    /// `anchor_offset = Vec2::ZERO` is a centred zoom. The
+    /// relative range clamps to 0.25..=8 exactly like
+    /// `zoom_by`; at a limit the pan is left untouched.
+    pub(super) fn zoom_at(&mut self, factor: f32, anchor_offset: Vec2) {
+        let old = self.zoom.clamp(0.25, 8.0);
+        let new = (old * factor).clamp(0.25, 8.0);
+        self.manual = true;
+        self.zoom = new;
+        if new != old {
+            self.pan += anchor_offset * (1.0 - old / new);
+        }
+    }
+
     /// Restore the auto-fit framing (UI-C10 "Ajustar · F"); the
     /// grid toggle is a display preference and survives a refit.
     pub(super) fn fit_again(&mut self) {
@@ -84,6 +103,102 @@ pub(super) fn editor_transform(
         center + view.pan,
         (scale / view.zoom.clamp(0.25, 8.0)).max(0.01),
     )
+}
+
+/// World pan delta for one frame of a screen-space hand drag
+/// (UI-C09 middle-button pan): the drawing follows the cursor,
+/// so the camera centre moves opposite the screen delta —
+/// `-dx * scale` in x, `+dy * scale` in y (window pixels grow
+/// downward, world Y grows upward) — with `scale` the current
+/// orthographic scale (world units per pixel). Pure so the
+/// grab semantics are testable without a window.
+pub(super) fn screen_drag_pan_delta(last_px: Vec2, now_px: Vec2, scale: f32) -> Vec2 {
+    Vec2::new(
+        -(now_px.x - last_px.x) * scale,
+        (now_px.y - last_px.y) * scale,
+    )
+}
+
+/// Project sidecar holding each scene's manual editorial view
+/// (UI-C08 across restarts): `<project>/.bevy-studio-view.json`,
+/// never the scene JSON itself, so saving a document stays
+/// byte-identical whether or not a view was persisted. A
+/// missing or corrupt sidecar simply means "auto-fit".
+pub(super) const VIEW_SIDECAR_NAME: &str = ".bevy-studio-view.json";
+
+pub(super) fn view_sidecar_path(project_dir: &Path) -> PathBuf {
+    project_dir.join(VIEW_SIDECAR_NAME)
+}
+
+/// Sidecar key for one scene: its path relative to the project
+/// root when it lives inside the project (so the project stays
+/// movable), else its file name.
+pub(super) fn view_scene_key(project_dir: &Path, scene_path: &Path) -> String {
+    scene_path
+        .strip_prefix(project_dir)
+        .unwrap_or(scene_path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The persisted manual view for `scene_path`, when the
+/// sidecar holds a readable entry for it.
+pub(super) fn load_persisted_view(
+    project_dir: &Path,
+    scene_path: &Path,
+) -> Option<EditorViewState> {
+    let text = std::fs::read_to_string(view_sidecar_path(project_dir)).ok()?;
+    let root: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let entry = root
+        .get("views")?
+        .get(view_scene_key(project_dir, scene_path))?;
+    let pan = entry.get("pan")?.as_array()?;
+    let x = pan.first()?.as_f64()? as f32;
+    let y = pan.get(1)?.as_f64()? as f32;
+    Some(EditorViewState {
+        pan: Vec2::new(x, y),
+        zoom: entry
+            .get("zoom")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0)
+            .clamp(0.25, 8.0) as f32,
+        manual: entry
+            .get("manual")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        grid: entry
+            .get("grid")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Persist `view` for `scene_path` in the project sidecar,
+/// preserving every other scene's entry. Read-modify-write;
+/// a corrupt existing file is replaced by a fresh one rather
+/// than failing the edit session.
+pub(super) fn store_persisted_view(
+    project_dir: &Path,
+    scene_path: &Path,
+    view: &EditorViewState,
+) -> std::io::Result<()> {
+    let path = view_sidecar_path(project_dir);
+    let mut root: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_else(|| serde_json::json!({ "version": 1, "views": {} }));
+    if root.get("views").is_none() {
+        root["views"] = serde_json::json!({});
+    }
+    root["views"][view_scene_key(project_dir, scene_path)] = serde_json::json!({
+        "pan": [view.pan.x, view.pan.y],
+        "zoom": view.zoom,
+        "manual": view.manual,
+        "grid": view.grid,
+    });
+    let text = serde_json::to_string_pretty(&root)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    std::fs::write(path, text)
 }
 
 /// Grid segments over `[-half, half]^2` at `step` world units,
@@ -336,6 +451,104 @@ mod tests {
         assert!(segments.contains(&(Vec2::new(-128.0, 0.0), Vec2::new(128.0, 0.0))));
         assert!(grid_segments(0.0, 64.0).is_empty());
         assert!(grid_segments(128.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn zoom_at_anchors_on_the_cursor_point_and_clamps() {
+        let mut view = EditorViewState::default();
+        // Zoom in x2 at a cursor 100 right / 40 down (world -40
+        // in Y) from the centre: the centre moves halfway
+        // toward that point, pinning it under the cursor.
+        view.zoom_at(2.0, Vec2::new(100.0, -40.0));
+        assert!(view.manual);
+        assert_eq!(view.zoom, 2.0);
+        assert_eq!(view.pan, Vec2::new(50.0, -20.0));
+        // Zooming back out at the same screen cursor (now only
+        // 50/-20 from the moved centre) restores the framing.
+        view.zoom_at(0.5, Vec2::new(50.0, -20.0));
+        assert_eq!(view.zoom, 1.0);
+        assert_eq!(view.pan, Vec2::ZERO);
+        // Centred zoom leaves the pan alone.
+        view.zoom_at(2.0, Vec2::ZERO);
+        assert_eq!(view.pan, Vec2::ZERO);
+        // At the UI-C10 ceiling a further zoom-in changes
+        // nothing — no pan drift at the limit.
+        view.zoom = 8.0;
+        view.zoom_at(2.0, Vec2::new(100.0, 0.0));
+        assert_eq!(view.zoom, 8.0);
+        assert_eq!(view.pan, Vec2::ZERO);
+    }
+
+    #[test]
+    fn screen_drag_delta_grabs_the_world() {
+        // Cursor moves right 30px and up 20px (window Y down)
+        // at 0.5 world units per pixel: the drawing follows
+        // the cursor, so the centre moves left 15 and down 10
+        // in world coordinates.
+        assert_eq!(
+            screen_drag_pan_delta(Vec2::new(100.0, 100.0), Vec2::new(130.0, 80.0), 0.5),
+            Vec2::new(-15.0, -10.0)
+        );
+        assert_eq!(
+            screen_drag_pan_delta(Vec2::new(100.0, 100.0), Vec2::new(100.0, 100.0), 2.0),
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
+    fn view_sidecar_round_trips_per_scene_without_touching_the_scene() {
+        let root = std::env::temp_dir().join(format!(
+            "bevy-view-sidecar-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let scenes = root.join("scenes");
+        std::fs::create_dir_all(&scenes).unwrap();
+        let muelle = scenes.join("muelle.scene.json");
+        let plaza = scenes.join("plaza.scene.json");
+        std::fs::write(&muelle, "{}").unwrap();
+        std::fs::write(&plaza, "[]").unwrap();
+        // No sidecar yet: auto-fit wins.
+        assert!(load_persisted_view(&root, &muelle).is_none());
+        let view = EditorViewState {
+            pan: Vec2::new(10.0, -5.0),
+            zoom: 2.5,
+            manual: true,
+            grid: true,
+        };
+        store_persisted_view(&root, &muelle, &view).unwrap();
+        let loaded = load_persisted_view(&root, &muelle).expect("entry must round-trip");
+        assert_eq!(loaded.pan, view.pan);
+        assert_eq!(loaded.zoom, view.zoom);
+        assert_eq!(loaded.manual, view.manual);
+        assert_eq!(loaded.grid, view.grid);
+        // Keys are project-relative, so the project stays movable.
+        assert_eq!(view_scene_key(&root, &muelle), "scenes/muelle.scene.json");
+        // A second scene stores independently and does not
+        // disturb the first entry.
+        store_persisted_view(
+            &root,
+            &plaza,
+            &EditorViewState {
+                pan: Vec2::new(-1.0, 2.0),
+                zoom: 0.5,
+                manual: true,
+                grid: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(load_persisted_view(&root, &muelle).unwrap().zoom, 2.5);
+        assert_eq!(load_persisted_view(&root, &plaza).unwrap().zoom, 0.5);
+        // The scene JSONs themselves are untouched.
+        assert_eq!(std::fs::read_to_string(&muelle).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(&plaza).unwrap(), "[]");
+        // A corrupt sidecar degrades to auto-fit, never a panic.
+        std::fs::write(view_sidecar_path(&root), "not json").unwrap();
+        assert!(load_persisted_view(&root, &muelle).is_none());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
