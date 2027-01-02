@@ -1,11 +1,11 @@
 ---
 id: TASK-823
 title: Studio E3-02 | Vincular el clip de Stanley al atlas
-status: To Do
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
-updated_date: '2027-01-01T22:23:38Z'
+updated_date: '2027-01-02T06:09:15Z'
 labels:
   - studio-nativo
   - studio-e3-02
@@ -77,6 +77,14 @@ Integración técnica: vínculo Stanley-atlas probado en servicio/jugador separa
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-823", "obligations": [{"id": "UI-S13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-S14", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T06:09:15Z
+
+---
+
+Claim R07-U: obligaciones de ventana UI-S13/UI-S14 en rama mcode/task-823 (worktree /var/tmp/mcode-823) sobre origin/main 5139061. Reserva: crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (vinculo clip-atlas Stanley + puerta visible); studio_ui.rs cero diff previsto; dominio clips/atlas solo consumo (link_stanley_run_clip/run_clip_export_blockers ya integrados). Sin cierre: assessment pendiente.
 
 ---
 <!-- COMMENTS:END -->
