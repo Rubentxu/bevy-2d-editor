@@ -43,6 +43,7 @@
 //! evidence comment.
 
 use super::*;
+use bevy::ecs::query::QueryFilter;
 use bevy::input::keyboard::KeyboardInput;
 use editor_model::animation_clip::{
     ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect, ClipLoadDiagnostic,
@@ -279,7 +280,7 @@ fn seek_fraction_frame(clip: &AnimationClip, fraction: f64) -> Option<usize> {
 /// The marker anchored exactly at `frame`'s first instant
 /// (UI-A10/A11), if any: markers are time-anchored data, and a
 /// frame's diamond belongs to the marker at its start time.
-fn marker_at_frame<'a>(clip: &'a AnimationClip, frame: usize) -> Option<&'a AnimationMarker> {
+fn marker_at_frame(clip: &AnimationClip, frame: usize) -> Option<&AnimationMarker> {
     let start = clip.frame_start_ms(frame)?;
     clip.markers
         .iter()
@@ -434,7 +435,7 @@ fn composite_onion(
     offset_x: i32,
 ) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px.copy_from_slice(&[32, 34, 40, 255]);
     }
     let blend = |out: &mut [u8], src: &[u8], shift: i32, strength: f32| {
@@ -683,7 +684,7 @@ fn replace_clip_entry(
 }
 
 /// Rewrite every `Sprite2D` binding `old -> new` in projection
-/// + envelope (the rename cascade's binding half, mirrored
+/// and envelope (the rename cascade's binding half, mirrored
 /// surgically so corrupt clip entries stay byte-identical).
 fn rewrite_clip_bindings(
     studio: &mut super::super::Studio,
@@ -1525,21 +1526,28 @@ fn commit_panel_edit(state: &mut State, studio: &mut super::super::Studio) {
 /// `Action`: every effect lands in `State`, the preview image
 /// or — through the surgical doc writes — the scene clips.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn tick(
+// Generic over the canvas/labels query filters: the
+// registered queries in `studio_ui.rs` carry `Without`
+// filters disjoint from the SpriteAtlas panel's queries
+// (union B0001 avoidance; see AnimRes there).
+pub(super) fn tick<CF: QueryFilter, LF: QueryFilter>(
     mut state: Option<ResMut<State>>,
     studio: &mut super::super::Studio,
     keys: &ButtonInput<KeyCode>,
     texts: &mut MessageReader<KeyboardInput>,
     commands: &mut Commands,
     images: &mut Assets<Image>,
-    mut canvas: Query<(
-        &Canvas,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut ImageNode,
-        &mut Node,
-    )>,
-    mut labels: Query<(&Label, &mut Text)>,
+    mut canvas: Query<
+        (
+            &Canvas,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ImageNode,
+            &mut Node,
+        ),
+        CF,
+    >,
+    mut labels: Query<(&Label, &mut Text), LF>,
     hosts: &Query<(Entity, &Host, Option<&Children>)>,
     clicked: Option<Kind>,
 ) {
@@ -1826,19 +1834,20 @@ pub(super) fn tick(
         .map_or(0.0, |t| now.duration_since(t).as_secs_f64() * 1000.0)
         .min(500.0);
     state.last_tick = Some(now);
-    if state.transport.playing && state.edit.is_none() {
-        if let Some(clip) = state.selected_clip().cloned() {
-            let before = state.frame_index();
-            let crossings = advance_playback(state, &clip, delta_ms);
-            if state.frame_index() != before {
-                state.dirty_display = true;
-            }
-            if !crossings.is_empty() {
-                state.set_status(
-                    format!("Evento {} (x{})", crossings.join(", "), state.event_count),
-                    false,
-                );
-            }
+    if state.transport.playing
+        && state.edit.is_none()
+        && let Some(clip) = state.selected_clip().cloned()
+    {
+        let before = state.frame_index();
+        let crossings = advance_playback(state, &clip, delta_ms);
+        if state.frame_index() != before {
+            state.dirty_display = true;
+        }
+        if !crossings.is_empty() {
+            state.set_status(
+                format!("Evento {} (x{})", crossings.join(", "), state.event_count),
+                false,
+            );
         }
     }
 
@@ -1952,26 +1961,32 @@ fn ensure_atlas(state: &mut State, studio: &super::super::Studio, asset_ref: &st
 /// atlas file) changed. Out-of-atlas rects name clip+field
 /// in the status line (AC4) and clear the preview — the
 /// document and sibling clips stay fully available.
-fn tick_display(
+fn tick_display<CF: QueryFilter>(
     state: &mut State,
     studio: &super::super::Studio,
     images: &mut Assets<Image>,
-    canvas: &mut Query<(
-        &Canvas,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut ImageNode,
-        &mut Node,
-    )>,
+    canvas: &mut Query<
+        (
+            &Canvas,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ImageNode,
+            &mut Node,
+        ),
+        CF,
+    >,
 ) {
     let clear = |state: &mut State,
-                 canvas: &mut Query<(
-        &Canvas,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut ImageNode,
-        &mut Node,
-    )>| {
+                 canvas: &mut Query<
+        (
+            &Canvas,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ImageNode,
+            &mut Node,
+        ),
+        CF,
+    >| {
         if let Some((_, _, _, mut inode, _)) = canvas.iter_mut().next()
             && inode.image != ImageNode::default().image
         {
@@ -2115,7 +2130,7 @@ fn fmt_speed(speed: f64) -> String {
 /// reads): title, source/time readout (UI-A14), transport
 /// timecode, pending edit buffer (UI-A15) and status. Writes
 /// only when the value changes, like the Escena inspector.
-fn tick_labels(state: &State, labels: &mut Query<(&Label, &mut Text)>) {
+fn tick_labels<LF: QueryFilter>(state: &State, labels: &mut Query<(&Label, &mut Text), LF>) {
     let clip = state.selected_clip();
     let title = match clip {
         Some(clip) => format!(
