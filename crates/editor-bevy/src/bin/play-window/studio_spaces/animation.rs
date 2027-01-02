@@ -62,10 +62,11 @@
 use super::*;
 use bevy::ecs::query::QueryFilter;
 use bevy::input::keyboard::KeyboardInput;
+#[cfg(test)]
+use editor_bevy::preview_runtime::find_unlinked_stanley_refs;
 use editor_bevy::preview_runtime::{
-    RUN_ATLAS_ASSET, RUN_CLIP_NAME, SPRITE_CLIP_FIELD, STANLEY_SPRITE_ASSET,
-    find_unlinked_stanley_refs, link_stanley_run_clip, run_clip_export_blockers,
-    unlink_stanley_clip,
+    RUN_ATLAS_ASSET, RUN_CLIP_NAME, SPRITE_CLIP_FIELD, STANLEY_SPRITE_ASSET, link_stanley_run_clip,
+    run_clip_export_blockers, unlink_stanley_clip,
 };
 use editor_model::animation_clip::{
     ANIMATION_CLIPS_KEY, AnimationClip, AnimationMarker, AtlasRect, ClipLoadDiagnostic,
