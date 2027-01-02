@@ -101,6 +101,40 @@ pub(super) struct CanvasSpacer;
 /// the old bottom-bar inspector line).
 #[derive(Component)]
 pub(super) struct InspectorPanel;
+/// TASK-815 (UI-S12 ventana): inspector «Abrir fuente desde el
+/// uso» button marker. Deliberately not a `Tool`: the shared
+/// `Action` enum lives in `studio.rs` (out of this lane), so
+/// tint/click capture mirrors `SpaceTab` in the `input` loop.
+#[derive(Component)]
+pub(super) struct OpenSourceFromUseButton;
+/// TASK-815 (UI-S12 ventana): «Volver a Escena» button. It
+/// lives in the top bar (visible in every space), unlike the
+/// inspector panel, so the return trip stays reachable from
+/// inside the Sprite y Atlas space.
+#[derive(Component)]
+pub(super) struct BackToSceneButton;
+
+/// TASK-815 (UI-S12 ventana): return-trip snapshot captured
+/// when a source is opened from a use: stable entity id, scene
+/// and `editor.Transform2D` position, so coming back recovers
+/// selection and position exactly (UI-S12) instead of inferring
+/// a persistent dependency from the tab switch.
+#[derive(Clone, Debug)]
+pub(super) struct SourceReturnSnapshot {
+    scene_id: String,
+    entity_id: String,
+    entity_name: String,
+    position: Option<(f64, f64)>,
+    asset_path: String,
+    space: editor_application::reimport::SourceSpace,
+}
+
+/// Pending open-source round-trip (inserted by `setup`; the
+/// `input` system tolerates its absence in twins without it).
+#[derive(Resource, Default)]
+pub(super) struct SourceReturn {
+    pending: Option<SourceReturnSnapshot>,
+}
 
 /// AC4 negative, pure half: a canvas press that lands on a
 /// side/bottom panel must not select or drag the scene behind
@@ -217,6 +251,43 @@ fn tab_button(space: StudioSpace) -> impl Bundle {
     )
 }
 
+/// TASK-815 (UI-S12 ventana): inspector «Abrir fuente desde el
+/// uso» button (own marker, not a `Tool` — see
+/// `OpenSourceFromUseButton`). Keyboard twin: plain `O` in
+/// Escena, resolved in `input` under the same guards.
+fn open_source_button() -> impl Bundle {
+    (
+        OpenSourceFromUseButton,
+        Hovered::default(),
+        Pickable::default(),
+        Node {
+            padding: UiRect::axes(px(10), px(6)),
+            border_radius: BorderRadius::all(px(5)),
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        children![text("Abrir fuente desde el uso", 13., INK)],
+    )
+}
+
+/// TASK-815 (UI-S12 ventana): top-bar «Volver a Escena» button
+/// (own marker, not a `Tool`). Restores the source-return
+/// snapshot when one is pending; keyboard twin: digit `1`.
+fn back_to_scene_button() -> impl Bundle {
+    (
+        BackToSceneButton,
+        Hovered::default(),
+        Pickable::default(),
+        Node {
+            padding: UiRect::axes(px(10), px(6)),
+            border_radius: BorderRadius::all(px(5)),
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        children![text("Volver a Escena", 13., INK)],
+    )
+}
+
 /// Placeholder panel of a non-Scene space: real chrome of the
 /// middle row (it takes the centre when shown), with a short
 /// note that its content arrives with TASK-820…825. Shown and
@@ -282,6 +353,8 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
     // markers, and the root/middle row are pick-ignored
     // containers (the canvas shows through the middle).
     commands.insert_resource(ActiveSpace::default());
+    // TASK-815 (UI-S12 ventana): pending open-source round-trip.
+    commands.insert_resource(SourceReturn::default());
     // TASK-820: space-2 panel state (its module owns the rest).
     commands.insert_resource(sprite_atlas::State::default());
     // TASK-822: space-3 panel state (its module owns the rest).
@@ -350,6 +423,7 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
                             button("Discard tweaks", Action::DiscardDeltas),
                             button("Prev", Action::Scene(-1)),
                             button("Next", Action::Scene(1)),
+                            back_to_scene_button(),
                         ],
                     ),
                 ],
@@ -440,6 +514,7 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
                                     button("Zoom +", Action::ZoomIn),
                                     button("Fit   F", Action::FitView),
                                     button("Grid   G", Action::ToggleGrid),
+                                    open_source_button(),
                                 ],
                             ),
                             (
@@ -566,6 +641,228 @@ pub(super) fn outline(
     }
 }
 
+/// TASK-815 (UI-S12 ventana): persistent catalog rebuilt from
+/// the project file (`scene_assets` in `project.json`, the
+/// ADR-0008 source the web session uses) plus the set of
+/// persistent ids it registered. A missing/unreadable project
+/// file yields an empty catalog — callers then fall back to the
+/// file-backed check below and say so, never inventing an id.
+fn project_catalog(
+    root: &std::path::Path,
+) -> (
+    editor_model::scene_asset_catalog::SceneAssetCatalog,
+    std::collections::BTreeSet<String>,
+) {
+    let mut catalog = editor_model::scene_asset_catalog::SceneAssetCatalog::new();
+    let mut persistent = std::collections::BTreeSet::new();
+    let entries: Vec<serde_json::Value> = std::fs::read(root.join("project.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+        .and_then(|value| value["scene_assets"].as_array().cloned())
+        .unwrap_or_default();
+    for entry in entries {
+        if let Ok(entry) = serde_json::from_value::<
+            editor_model::scene_asset_catalog::SceneAssetCatalogEntry,
+        >(entry)
+            && catalog.register(entry.clone()).is_ok()
+        {
+            persistent.insert(entry.asset_id);
+        }
+    }
+    (catalog, persistent)
+}
+
+/// TASK-815 (UI-S12 ventana): does the asset file exist under
+/// the same conventions the Sprite y Atlas panel resolves
+/// (`resources/<path>`, project-relative, `resources/<name>`)?
+/// The panel itself is file-based (TASK-820), so a use whose
+/// PNG is on disk opens even when the project catalog has no
+/// entry for it yet — the status line names both facts instead
+/// of presenting the file as a persistent catalog identity.
+fn source_file_exists(root: &std::path::Path, asset_path: &str) -> bool {
+    let rel = std::path::Path::new(asset_path);
+    let mut candidates = vec![root.join("resources").join(rel), root.join(rel)];
+    if let Some(name) = rel.file_name() {
+        candidates.push(root.join("resources").join(name));
+    }
+    candidates.iter().any(|path| path.is_file())
+}
+
+/// TASK-815 (UI-S12 ventana): resolve the selection's source
+/// through the B05 service (`open_source_from_use`, untouched).
+/// `Ok((opened, persistent))` — `persistent` is true only when
+/// the resolved catalog id comes from `project.json`; a
+/// file-backed resolution is reported as such, never as a
+/// persistent identity. `Err(message)` is a ready-to-show
+/// status for the negatives (no selection, no openable
+/// reference, dangling reference): the caller must neither
+/// navigate nor mutate anything.
+fn open_source_from_selection(
+    studio: &Studio,
+) -> Result<(editor_application::reimport::OpenedSourceFromUse, bool), String> {
+    use editor_application::reimport::{AssetIdentityError, open_source_from_use};
+    let Some(entity_id) = studio.selected_id() else {
+        return Err(
+            "Sin selección: elige una entidad en Escena y pulsa «Abrir fuente desde el uso» (O)."
+                .into(),
+        );
+    };
+    let entity_name = studio
+        .selected_entity()
+        .and_then(|entity| entity["name"].as_str())
+        .unwrap_or(&entity_id)
+        .to_string();
+    let unopenable = || {
+        format!(
+            "La entidad «{entity_name}» ({entity_id}) no tiene una referencia abrible: no se abrió ninguna fuente."
+        )
+    };
+    let (mut catalog, persistent_ids) = project_catalog(&studio.root);
+    let opened =
+        open_source_from_use(&studio.doc, &entity_id, &catalog).map_err(|error| match error {
+            AssetIdentityError::UnknownAsset { .. } => unopenable(),
+            other => format!("No se pudo abrir la fuente de «{entity_name}»: {other}"),
+        })?;
+    if opened.dangling && source_file_exists(&studio.root, &opened.asset_path) {
+        // File-backed source (see `source_file_exists`): register
+        // a synthetic file entry only to re-resolve through the
+        // same service; the persistent set still decides how the
+        // id is named in the status line.
+        let synthetic = editor_model::scene_asset_catalog::SceneAssetCatalogEntry {
+            asset_id: format!("file:{}", opened.asset_path),
+            logical_path: opened.asset_path.clone(),
+            role: editor_model::scene_asset::SceneAssetRole::Actor,
+            current_version: 1,
+            tags: Vec::new(),
+            created_at: 0,
+            updated_at: 0,
+            preview_resource: None,
+        };
+        let _ = catalog.register(synthetic);
+        let reopened = open_source_from_use(&studio.doc, &entity_id, &catalog).map_err(
+            |error| match error {
+                AssetIdentityError::UnknownAsset { .. } => unopenable(),
+                other => format!("No se pudo abrir la fuente de «{entity_name}»: {other}"),
+            },
+        )?;
+        if !reopened.dangling {
+            let persistent = reopened
+                .catalog_asset_id
+                .as_ref()
+                .is_some_and(|id| persistent_ids.contains(id));
+            return Ok((reopened, persistent));
+        }
+    }
+    if opened.dangling {
+        return Err(format!(
+            "Referencia colgante: «{entity_name}» ({entity_id}) usa '{}', ausente del catálogo del proyecto y sin archivo; nada se abrió ni cambió.",
+            opened.asset_path
+        ));
+    }
+    let persistent = opened
+        .catalog_asset_id
+        .as_ref()
+        .is_some_and(|id| persistent_ids.contains(id));
+    Ok((opened, persistent))
+}
+
+/// TASK-815 (UI-S12 ventana): status line for a successful open
+/// (named diagnostic, never a bare tab switch): space, asset,
+/// catalog honesty, position snapshot and the clip→atlas lead
+/// when the sprite binds one (Stanley → example atlas).
+fn opened_source_message(
+    opened: &editor_application::reimport::OpenedSourceFromUse,
+    persistent: bool,
+) -> String {
+    use editor_application::reimport::SourceSpace;
+    let space = match opened.space {
+        SourceSpace::Sprite => "Sprite",
+        SourceSpace::Atlas => "Atlas",
+    };
+    let id_note = match (&opened.catalog_asset_id, persistent) {
+        (Some(id), true) => format!(" [catálogo {id}]"),
+        (Some(_), false) => " [archivo en resources/, sin id en el catálogo]".to_string(),
+        (None, _) => " [sin id en el catálogo]".to_string(),
+    };
+    let at = match opened.position {
+        Some((x, y)) => format!(" @ ({x:.0},{y:.0})"),
+        None => String::new(),
+    };
+    let mut message = format!(
+        "Fuente {space} abierta desde «{}»: {}{id_note}{at}. Vuelve con «Volver a Escena» o la tecla 1.",
+        opened.entity_name, opened.asset_path
+    );
+    if let (Some(clip), Some(atlas)) = (&opened.clip_name, &opened.atlas_path) {
+        message.push_str(&format!(" Clip «{clip}» → atlas {atlas}."));
+    }
+    message
+}
+
+/// TASK-815 (UI-S12 ventana): consume the return snapshot —
+/// reselect by stable id and report whether the position still
+/// matches the open-time snapshot. A missing entity, a changed
+/// scene or a moved position are named, never hidden. With no
+/// snapshot, only the explicit back button announces it
+/// (`announce_no_pending`); the manual tab/digit return stays
+/// silent so plain space touring never rewrites the status.
+fn restore_source_return(
+    studio: &mut Studio,
+    ret: Option<&mut SourceReturn>,
+    announce_no_pending: bool,
+) {
+    let Some(ret) = ret else { return };
+    let Some(snapshot) = ret.pending.take() else {
+        if announce_no_pending {
+            studio.status =
+                "Sin fuente abierta desde un uso: no hay vuelta pendiente a Escena.".into();
+        }
+        return;
+    };
+    let space_name = match snapshot.space {
+        editor_application::reimport::SourceSpace::Sprite => "Sprite",
+        editor_application::reimport::SourceSpace::Atlas => "Atlas",
+    };
+    let from = format!("{space_name} '{}'", snapshot.asset_path);
+    if studio.doc.scene_id != snapshot.scene_id {
+        studio.status = format!(
+            "Fuente cerrada ({from}, escena cambiada): «{}» ({}) no aplica aquí; selección sin restaurar.",
+            snapshot.entity_name, snapshot.entity_id
+        );
+        return;
+    }
+    match studio.select_by_id(&snapshot.entity_id) {
+        Ok(()) => {
+            let now = studio
+                .position_of(&snapshot.entity_id)
+                .map(|point| (f64::from(point.x), f64::from(point.y)));
+            studio.status = match (snapshot.position, now) {
+                (Some((sx, sy)), Some((x, y)))
+                    if (x - sx).abs() < 0.01 && (y - sy).abs() < 0.01 =>
+                {
+                    format!(
+                        "Fuente cerrada ({from}): «{}» ({}) recuperado en ({sx:.0},{sy:.0}); selección y posición intactas.",
+                        snapshot.entity_name, snapshot.entity_id
+                    )
+                }
+                (Some((sx, sy)), Some((x, y))) => format!(
+                    "Fuente cerrada ({from}): «{}» ({}) recuperado; posición actual ({x:.0},{y:.0}) ≠ snapshot ({sx:.0},{sy:.0}).",
+                    snapshot.entity_name, snapshot.entity_id
+                ),
+                _ => format!(
+                    "Fuente cerrada ({from}): «{}» ({}) recuperado; sin posición que comparar.",
+                    snapshot.entity_name, snapshot.entity_id
+                ),
+            };
+        }
+        Err(_) => {
+            studio.status = format!(
+                "Fuente cerrada ({from}): la entidad «{}» ({}) ya no existe en la escena; selección sin restaurar.",
+                snapshot.entity_name, snapshot.entity_id
+            );
+        }
+    }
+}
+
 #[derive(SystemParam)]
 pub(super) struct InputRes<'w> {
     s: ResMut<'w, Studio>,
@@ -579,6 +876,10 @@ pub(super) struct InputRes<'w> {
     // loads (optional: twin apps without identity fall back to
     // the scene path in the calling branch).
     identity: Option<Res<'w, PlayerIdentity>>,
+    // TASK-815 (UI-S12 ventana): open-source return snapshot
+    // (optional: twin apps without `setup` simply never open a
+    // source from a use).
+    source_return: Option<ResMut<'w, SourceReturn>>,
 }
 
 // TASK-820 (space 2) canvas query, aliased for readability
@@ -666,7 +967,7 @@ pub(super) struct RigRes<'w, 's> {
 // (B0001). An entity carries at most one of the markers.
 // Aliased so the `input` signature stays readable
 // (clippy::type_complexity).
-type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h> = Query<
+type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h, 'i, 'j> = Query<
     'w,
     's,
     (
@@ -678,6 +979,8 @@ type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h> = Query<
         Option<&'f mut BorderColor>,
         &'g Hovered,
         &'h mut BackgroundColor,
+        Option<&'i OpenSourceFromUseButton>,
+        Option<&'j BackToSceneButton>,
     ),
 >;
 
@@ -689,7 +992,7 @@ pub(super) fn input(
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_>,
+    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
@@ -709,6 +1012,7 @@ pub(super) fn input(
         mouse,
         mut images,
         identity,
+        mut source_return,
     } = res;
     // TASK-822: in Animacion the panel owns typed text (its
     // exposure/marker/rename fields); `animation::tick`
@@ -781,8 +1085,20 @@ pub(super) fn input(
     let mut sprite_clicked = None;
     let mut anim_clicked = None;
     let mut rig_clicked = None;
-    for (tool, tab, sprite_btn, anim_btn, rig_button, mut sprite_border, hover, mut color) in
-        &mut tools
+    let mut open_clicked = false;
+    let mut back_clicked = false;
+    for (
+        tool,
+        tab,
+        sprite_btn,
+        anim_btn,
+        rig_button,
+        mut sprite_border,
+        hover,
+        mut color,
+        open_btn,
+        back_btn,
+    ) in &mut tools
     {
         if let Some(tab) = tab {
             let tint = if tab.0 == active_space {
@@ -907,6 +1223,46 @@ pub(super) fn input(
             }
             continue;
         }
+        // TASK-815 (UI-S12 ventana): open-source round-trip
+        // buttons share this loop (same BackgroundColor
+        // ownership). Open dims without a selection, back dims
+        // without a pending return; the actions themselves run
+        // in the bounded block below — never through `Action`.
+        if open_btn.is_some() {
+            let tint = if hover.0 {
+                Color::srgb(0.18, 0.42, 0.55)
+            } else if s.selected_id().is_none() {
+                Color::srgb(0.08, 0.10, 0.13)
+            } else {
+                BUTTON
+            };
+            if color.0 != tint {
+                color.0 = tint
+            }
+            if hover.0 && click {
+                open_clicked = true
+            }
+            continue;
+        }
+        if back_btn.is_some() {
+            let pending = source_return
+                .as_ref()
+                .is_some_and(|ret| ret.pending.is_some());
+            let tint = if hover.0 {
+                Color::srgb(0.18, 0.42, 0.55)
+            } else if !pending {
+                Color::srgb(0.08, 0.10, 0.13)
+            } else {
+                TEAL
+            };
+            if color.0 != tint {
+                color.0 = tint
+            }
+            if hover.0 && click {
+                back_clicked = true
+            }
+            continue;
+        }
         let Some(tool) = tool else { continue };
         let tint = if hover.0 {
             Color::srgb(0.18, 0.42, 0.55)
@@ -938,6 +1294,12 @@ pub(super) fn input(
     // like the inspector field edit (digits type numbers in
     // exposure/marker fields instead of switching spaces).
     let anim_editing = anim_res.state.as_ref().is_some_and(|st| st.is_editing());
+    // TASK-815 (UI-S12 ventana): a SpriteAtlas → Escena return
+    // (tab or digit 1) restores the open-source snapshot when
+    // one is pending — the manual space round-trip alone never
+    // touched selection, and the snapshot makes the recovery
+    // explicit and reported instead of inferred.
+    let mut restore_pending = false;
     if let Some(space) = space.as_mut()
         && *mode != PlayMode::Playing
         && !help_open
@@ -946,6 +1308,9 @@ pub(super) fn input(
         && s.gesture.is_none()
     {
         if let Some(tab) = tab_clicked {
+            if tab == StudioSpace::Scene && space.0 == StudioSpace::SpriteAtlas {
+                restore_pending = true;
+            }
             space.0 = tab;
         }
         for digit in [
@@ -955,9 +1320,55 @@ pub(super) fn input(
             KeyCode::Digit4,
         ] {
             if key(digit) {
-                space.0 = StudioSpace::from_digit(digit).unwrap_or(StudioSpace::Scene);
+                let target = StudioSpace::from_digit(digit).unwrap_or(StudioSpace::Scene);
+                if target == StudioSpace::Scene && space.0 == StudioSpace::SpriteAtlas {
+                    restore_pending = true;
+                }
+                space.0 = target;
             }
         }
+    }
+    // TASK-815 (UI-S12 ventana): open-source round-trip actions.
+    // Open (button or plain `O`) runs only in Escena — its button
+    // lives in the inspector — and resolves the selection through
+    // the B05 service; negatives only set the status line (no
+    // navigation, no mutation). Back (top-bar button) returns to
+    // Escena from any space and restores the snapshot. Guards
+    // mirror the space tabs above.
+    let round_trip_guards = *mode != PlayMode::Playing
+        && !help_open
+        && !editing
+        && !anim_editing
+        && s.gesture.is_none();
+    let space_now = space.as_ref().map_or(StudioSpace::Scene, |sp| sp.0);
+    if round_trip_guards && space_now == StudioSpace::Scene && (open_clicked || key(KeyCode::KeyO))
+    {
+        match open_source_from_selection(&s) {
+            Ok((opened, persistent)) => {
+                if let Some(ret) = source_return.as_deref_mut() {
+                    ret.pending = Some(SourceReturnSnapshot {
+                        scene_id: opened.scene_id.clone(),
+                        entity_id: opened.entity_id.clone(),
+                        entity_name: opened.entity_name.clone(),
+                        position: opened.position,
+                        asset_path: opened.asset_path.clone(),
+                        space: opened.space,
+                    });
+                }
+                if let Some(space) = space.as_mut() {
+                    space.0 = StudioSpace::SpriteAtlas;
+                }
+                s.status = opened_source_message(&opened, persistent);
+            }
+            Err(message) => s.status = message,
+        }
+    } else if round_trip_guards && back_clicked {
+        if let Some(space) = space.as_mut() {
+            space.0 = StudioSpace::Scene;
+        }
+        restore_source_return(&mut s, source_return.as_deref_mut(), true);
+    } else if restore_pending {
+        restore_source_return(&mut s, source_return.as_deref_mut(), false);
     }
     let active_space = space.as_ref().map_or(StudioSpace::Scene, |s| s.0);
     // TASK-812: while Playing the edit chrome is inactive —
@@ -1873,5 +2284,335 @@ mod font_tests {
             include_bytes!("../../../assets/fonts/DejaVuSans.ttf").len(),
             "default handle must hold the vendored DejaVu face"
         );
+    }
+}
+
+// ─── TASK-815 (UI-S12 ventana) open-source round-trip tests ──
+// Headless-twin evidence for the inspector wiring: the button
+// exists with a selection, opening resolves through the B05
+// service (`open_source_from_use`) and navigates to Sprite y
+// Atlas with a return snapshot, and coming back (button or
+// digit 1) recovers selection and position. Negatives (no
+// selection, unopenable use, dangling reference) set only the
+// status line — no navigation, no mutation. The live Xvfb
+// pass owns the final visual verdict.
+#[cfg(test)]
+mod source_from_use_tests {
+    use super::*;
+    use bevy::input::{ButtonState, InputPlugin, keyboard::KeyboardInput, mouse::MouseButtonInput};
+    use bevy::window::WindowFocused;
+    use serde_json::json;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn source_scratch(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mcode-815ui-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("scenes")).unwrap();
+        fs::create_dir_all(dir.join("resources")).unwrap();
+        let project = json!({
+            "version": "0.1", "name": "room-proj", "scenes": ["room"],
+            "active_scene": "room",
+            "scene_assets": [
+                {"asset_id": "id_stanley", "logical_path": "stanley.png", "role": "actor", "current_version": 1, "tags": [], "created_at": 0, "updated_at": 0},
+                {"asset_id": "id_atlas", "logical_path": "movimiento.png", "role": "actor", "current_version": 1, "tags": [], "created_at": 0, "updated_at": 0}
+            ],
+            "worlds": [], "active_world": null
+        });
+        fs::write(dir.join("project.json"), project.to_string()).unwrap();
+        let transform = |x: f64, y: f64| json!({"type_id": "editor.Transform2D", "values": {"translation": {"x": x, "y": y}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}});
+        let scene = json!({
+            "version": "0.1", "scene_id": "room", "name": "Room",
+            "animation_clips": [
+                {"atlas": "movimiento.png", "frame_duration_ms": 50, "frames": [{"h": 128, "w": 160, "x": 0, "y": 384}], "loop": true, "name": "Correr"}
+            ],
+            "entities": [
+                {"id": "player", "name": "Stanley", "components": [
+                    {"type_id": "editor.ScriptRef", "values": {"path": "scripts/ai.json"}},
+                    transform(-270.0, -116.0),
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "stanley.png", "clip": "Correr", "anchor": "Center"}},
+                    {"type_id": "editor.Visible", "values": {"visible": true}},
+                    {"type_id": "game.PlayerController", "values": {"speed": 180}}
+                ]},
+                {"id": "bare", "name": "Bare", "components": [
+                    transform(10.0, 20.0),
+                    {"type_id": "editor.Visible", "values": {"visible": true}}
+                ]},
+                {"id": "ghost", "name": "Ghost", "components": [
+                    transform(30.0, 40.0),
+                    {"type_id": "editor.Sprite2D", "values": {"asset": "ghost.png", "anchor": "Center"}}
+                ]},
+                {"id": "atlasref", "name": "AtlasRef", "components": [
+                    transform(50.0, 60.0),
+                    {"type_id": "editor.AtlasRef", "values": {"path": "movimiento.png"}}
+                ]}
+            ]
+        });
+        let path = dir.join("scenes").join("room.scene.json");
+        fs::write(&path, scene.to_string()).unwrap();
+        // File-backed sources exist; ghost.png deliberately does not.
+        fs::write(dir.join("resources").join("stanley.png"), b"").unwrap();
+        fs::write(dir.join("resources").join("movimiento.png"), b"").unwrap();
+        (dir, path)
+    }
+
+    fn source_app(scene_path: &Path) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_plugins(InputPlugin);
+        app.add_message::<WindowFocused>();
+        app.add_message::<bevy::window::WindowCloseRequested>();
+        app.add_message::<bevy::window::FileDragAndDrop>();
+        app.init_resource::<Assets<Image>>();
+        app.init_resource::<frame_rate::WindowRate>();
+        app.init_resource::<PlayerWindowState>();
+        app.init_resource::<MatchState>();
+        app.insert_resource(PlayMode::Edit);
+        let dir = scene_path.parent().unwrap().parent().unwrap().to_path_buf();
+        app.insert_resource(super::super::super::resolve_identity(
+            scene_path,
+            Some(&dir),
+            "Room",
+            "room",
+        ));
+        app.insert_resource(Studio::read(scene_path).unwrap());
+        app.add_systems(Startup, setup);
+        app.add_systems(Update, (input, super::super::apply, refresh).chain());
+        app
+    }
+
+    fn tap_key(app: &mut App, key: KeyCode) {
+        let event = |state| KeyboardInput {
+            key_code: key,
+            logical_key: bevy::input::keyboard::Key::Character(" ".into()),
+            state,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        };
+        app.world_mut().write_message(event(ButtonState::Pressed));
+        app.update();
+        app.world_mut().write_message(event(ButtonState::Released));
+    }
+
+    fn click_entity(app: &mut App, entity: Entity) {
+        app.world_mut().entity_mut(entity).insert(Hovered(true));
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window: Entity::PLACEHOLDER,
+        });
+        app.world_mut().entity_mut(entity).insert(Hovered(false));
+    }
+
+    fn button_entity<T: bevy::ecs::component::Component>(app: &mut App) -> Entity {
+        let world = app.world_mut();
+        let mut query = world.query::<(&T, Entity)>();
+        query.iter(world).next().expect("button present").1
+    }
+
+    fn select_by_tree(app: &mut App, id: &str) {
+        let row = {
+            let world = app.world_mut();
+            let mut query = world.query::<(&Tool, Entity)>();
+            query
+                .iter(world)
+                .find(|(tool, _)| matches!(&tool.0, Action::Select(selected) if selected == id))
+                .unwrap_or_else(|| panic!("tree row for {id}"))
+                .1
+        };
+        click_entity(app, row);
+        app.update();
+    }
+
+    fn active(app: &App) -> StudioSpace {
+        app.world().resource::<ActiveSpace>().0
+    }
+
+    fn pending(app: &App) -> Option<SourceReturnSnapshot> {
+        app.world().resource::<SourceReturn>().pending.clone()
+    }
+
+    #[test]
+    fn open_button_present_navigates_and_back_restores_player() {
+        let (dir, path) = source_scratch("roundtrip");
+        let mut app = source_app(&path);
+        app.update();
+        // Button present with the auto-selected player; inspector
+        // visible in Escena. Opening wrote nothing to the document.
+        let bytes_before = app.world().resource::<Studio>().doc.canonical_bytes();
+        assert_eq!(
+            app.world().resource::<Studio>().selected_id(),
+            Some("player".to_owned())
+        );
+        let open_button = button_entity::<OpenSourceFromUseButton>(&mut app);
+        let back_button = button_entity::<BackToSceneButton>(&mut app);
+        // Open from Stanley's use: decoy script loses, sprite wins,
+        // space becomes Sprite y Atlas with a return snapshot.
+        click_entity(&mut app, open_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::SpriteAtlas);
+        let snapshot = pending(&app).expect("return snapshot pending");
+        assert_eq!(snapshot.entity_id, "player");
+        assert_eq!(snapshot.entity_name, "Stanley");
+        assert_eq!(snapshot.position, Some((-270.0, -116.0)));
+        assert_eq!(snapshot.asset_path, "stanley.png");
+        assert_eq!(
+            snapshot.space,
+            editor_application::reimport::SourceSpace::Sprite
+        );
+        assert_eq!(
+            app.world().resource::<Studio>().selected_id(),
+            Some("player".to_owned())
+        );
+        assert!(
+            app.world()
+                .resource::<Studio>()
+                .status
+                .contains("stanley.png"),
+            "{:?}",
+            app.world().resource::<Studio>().status
+        );
+        // Back restores player and position; document untouched.
+        click_entity(&mut app, back_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert!(pending(&app).is_none());
+        let studio = app.world().resource::<Studio>();
+        assert_eq!(studio.selected_id(), Some("player".to_owned()));
+        assert_eq!(
+            studio.position_of("player"),
+            Some(Vec2::new(-270., -116.)),
+            "player position recovered"
+        );
+        assert!(studio.status.contains("recuperado"), "{}", studio.status);
+        assert_eq!(studio.doc.canonical_bytes(), bytes_before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keyboard_open_and_digit_return_restore() {
+        let (dir, path) = source_scratch("keyboard");
+        let mut app = source_app(&path);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        tap_key(&mut app, KeyCode::KeyO);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::SpriteAtlas);
+        assert!(pending(&app).is_some());
+        tap_key(&mut app, KeyCode::Digit1);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert!(pending(&app).is_none());
+        let studio = app.world().resource::<Studio>();
+        assert_eq!(studio.selected_id(), Some("player".to_owned()));
+        assert_eq!(studio.position_of("player"), Some(Vec2::new(-270., -116.)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negatives_never_navigate_or_mutate() {
+        let (dir, path) = source_scratch("negatives");
+        let mut app = source_app(&path);
+        app.update();
+        let (json_before, revision_before) = {
+            let studio = app.world().resource::<Studio>();
+            (studio.json.clone(), studio.revision.clone())
+        };
+        // Unopenable use (bare entity: no asset reference).
+        select_by_tree(&mut app, "bare");
+        let open_button = button_entity::<OpenSourceFromUseButton>(&mut app);
+        click_entity(&mut app, open_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert!(pending(&app).is_none());
+        assert!(
+            app.world()
+                .resource::<Studio>()
+                .status
+                .contains("no tiene una referencia abrible"),
+            "{}",
+            app.world().resource::<Studio>().status
+        );
+        // Dangling reference: named diagnostic, nothing changes.
+        select_by_tree(&mut app, "ghost");
+        let open_button = button_entity::<OpenSourceFromUseButton>(&mut app);
+        click_entity(&mut app, open_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert!(pending(&app).is_none());
+        let studio = app.world().resource::<Studio>();
+        assert!(
+            studio.status.contains("Referencia colgante"),
+            "{}",
+            studio.status
+        );
+        assert!(studio.status.contains("ghost.png"), "{}", studio.status);
+        assert_eq!(studio.json, json_before);
+        assert_eq!(studio.revision, revision_before);
+        assert_eq!(studio.selected_id(), Some("ghost".to_owned()));
+        let _ = fs::remove_dir_all(&dir);
+
+        // No selection at all (empty scene): readable message only.
+        let empty_dir =
+            std::env::temp_dir().join(format!("mcode-815ui-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&empty_dir);
+        fs::create_dir_all(empty_dir.join("scenes")).unwrap();
+        fs::write(
+            empty_dir.join("project.json"),
+            json!({"version": "0.1", "name": "empty", "scenes": ["empty"], "active_scene": "empty", "scene_assets": [], "worlds": [], "active_world": null}).to_string(),
+        )
+        .unwrap();
+        let empty_path = empty_dir.join("scenes").join("empty.scene.json");
+        fs::write(
+            &empty_path,
+            json!({"version": "0.1", "scene_id": "empty", "name": "Empty", "entities": []})
+                .to_string(),
+        )
+        .unwrap();
+        let mut app = source_app(&empty_path);
+        app.update();
+        assert!(app.world().resource::<Studio>().selected_id().is_none());
+        let open_button = button_entity::<OpenSourceFromUseButton>(&mut app);
+        click_entity(&mut app, open_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::Scene);
+        assert!(pending(&app).is_none());
+        assert!(
+            app.world()
+                .resource::<Studio>()
+                .status
+                .contains("Sin selección"),
+            "{}",
+            app.world().resource::<Studio>().status
+        );
+        let _ = fs::remove_dir_all(&empty_dir);
+    }
+
+    #[test]
+    fn atlas_only_reference_opens_atlas_source_space() {
+        let (dir, path) = source_scratch("atlas");
+        let mut app = source_app(&path);
+        app.update();
+        select_by_tree(&mut app, "atlasref");
+        let open_button = button_entity::<OpenSourceFromUseButton>(&mut app);
+        click_entity(&mut app, open_button);
+        app.update();
+        assert_eq!(active(&app), StudioSpace::SpriteAtlas);
+        let snapshot = pending(&app).expect("return snapshot pending");
+        assert_eq!(snapshot.entity_id, "atlasref");
+        assert_eq!(snapshot.asset_path, "movimiento.png");
+        assert_eq!(
+            snapshot.space,
+            editor_application::reimport::SourceSpace::Atlas
+        );
+        assert_eq!(snapshot.position, Some((50.0, 60.0)));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
