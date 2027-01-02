@@ -1899,12 +1899,12 @@ fn ensure_atlas(state: &mut State, studio: &super::super::Studio, asset_ref: &st
     state.atlas_key = key;
     state.atlas_rgba = None;
     state.preview_key.clear();
-    let safe = path.components().all(|c| {
-        !matches!(
-            c,
-            std::path::Component::ParentDir | std::path::Component::RootDir
-        )
-    });
+    // The author ref itself must stay inside resources/
+    // (no `..` escape); the absolute project prefix is fine.
+    let relative_ref = asset_ref.strip_prefix("resources/").unwrap_or(asset_ref);
+    let safe = Path::new(relative_ref)
+        .components()
+        .all(|c| !matches!(c, std::path::Component::ParentDir));
     if !safe {
         state.atlas_error = Some(format!("Atlas '{asset_ref}': ruta fuera del proyecto"));
         return;
