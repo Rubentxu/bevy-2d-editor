@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:20:29Z'
-updated_date: '2027-01-02T03:10:54Z'
+updated_date: '2027-01-02T03:38:10Z'
 labels:
   - studio-nativo
   - studio-e3-01
@@ -85,6 +85,42 @@ created: 2027-01-02T03:10:54Z
 ---
 
 Claim R07 reopen (native window leg, space 3 Animacion) on branch mcode/task-822 (base ffb9fa6=origin/main) in isolated worktree /var/tmp/mcode-822. Reserve: NEW module crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (space-3 panel, own state/logic/tests) + minimal bounded registration in studio_ui.rs (mod decl, resource in setup, panel swap at the Animation shell site, input branch/params). Consume-only: editor-model AnimationClip/ClipTransport/diagnostics (frame_durations_ms, ticks, marker_crossings) + SceneDocument clip helpers. Untouched: studio.rs, room_camera.rs, clip/atlas domain (except consumption), sprite_atlas.rs (820 lane), other worktrees. No push. No close: native-studio acceptance (UI-A01..A16) pending; AC6 stays open per its rule while any mandatory row is NOT_RUN.
+
+---
+
+created: 2027-01-02T03:38:10Z
+
+---
+
+Evidence R07 native space-3 lane (claim db196aa, feat 39e4278, fix e1f76d8, tests 9442811; base ffb9fa6=origin/main; no push, NO close — AC6 stays OPEN per its rule).
+
+What changed (reserve only): NEW crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (3176 lines: clip library + diagnostics, shared ClipTransport preview, tick exposures, markers, proportional track, event diamonds, onion preview over decoded atlas, panel-local clip undo/redo with surgical projection+envelope writes) + bounded registration in studio_ui.rs (101-line stat: mod decl, State resource, panel swap at Animation shell, ResMut images, tools-query Button arm, panel-edit keyboard gates, Animation branch in input). Untouched: studio.rs, room_camera.rs, editor-model/application domain (consumption only), sprite_atlas.rs (820 lane).
+
+Runs (bld rust, TMPDIR=/var/tmp/mcode-822-tmpdir, CARGO_TARGET_DIR=worktree/target + local alsa shim under target/alsa-shim): cargo test -p editor-bevy --bin play-window animation 12/12 PASS; full bin 109/109 PASS; rustfmt clean on the new module. No PipelineK (per encargo).
+
+Matrix UI-A01..A16 (live = podman localhost/mcode-live Xvfb :99 1280x800, drive822.sh in tmpdir, capturas822/; twin = headless App):
+A01 PASS live+twin (822c-freno: Correr 12 / Freno 6 counts, reset 01; twin clicks both).
+A02 PASS Space live+twin (822b frames advance; twin pause toggle). Play/Pausa BUTTON click NOT_RUN (same toggle_play path; capture proven via sibling buttons).
+A03 PASS live Right-steps (822b-paso02/03, 0.100 s at 03) + headless wrap 01<->12. Live wrap NOT_RUN.
+A04 PARTIAL: strip/track seeks silent (Eventos 0 in 822b-marcador-aplicado; cell 26 origen 320,384 at 0.100 s exact); continuous slider drag NOT_RUN (no widget; seek_fraction_frame time-mapping pinned headless).
+A05 PASS (twin 0.5x click; live 2x click 822d vel 2x; headless monitor-only: 2x 300 ms wall = 600 ms cycle, clip unchanged).
+A06 PARTIAL: headless non-loop stop-on-last + replay-from-01 PASS; live Bucle toggle click NOT_RUN (822d click hit 2x — that IS the A05 live leg).
+A07 PASS (live +1t 822d-exposicion: 37 ticks, 4t segment wider, pisada @07->@06 time-anchored; headless 3->9 = 42 ticks/0.700 s/frame2@0.150 s + undo/redo + save/reopen order+times).
+A08 PASS headless parse (2.6->3, 121->120, 0->1 flagged adjustments; abc/inf/NaN rejected). Live typed exposure NOT_RUN.
+A09 PASS live+headless (4t wider than 3t in 822d; fractions 9t=3x3t).
+A10 PASS live typed (822b prueba@03 strip+diamond, paso/pisada intact, Eventos 0) + headless rename/delete-to-Sin-evento/undo walk. Live Borrar button NOT_RUN. DECLARED GAP: prototype repeats marker name paso at 01+07; domain validate requires unique names — second step is pisada in fixtures/live project; duplicate-name clips diagnose on first edit (repair via marker rename).
+A11 PARTIAL: diamonds render live and time-align; diamond-click seek headless only, live click NOT_RUN.
+A12 PARTIAL: toggle live (822c-cebolla teal) + composite headless exact (opaque current preserved); neighbor legibility in stills NOT_RUN decisive.
+A13 NOT_RUN obligation: AnimationClip has no pivot field (prototype pivot 80,110/cell) — align-by-pivot unverifiable; panel aligns by rect origin (0 vs scaled 28px offset mechanism only). Reproduction: any clip, no pivot data exists to superpose on.
+A14 PASS (live recalc 19.45 fps after exposure change; headless clean frame 02 origen 160,384, 20 fps, 0.050 s). Cell ordinal (#25) not shown: domain stores rects, no grid — panel reads Origen+WxH (declared substitution).
+A15 PASS twin (play->focus pauses, commit lands on visible frame, events 0; digit types not switches; Escape cancels without quit). Live focus-pause NOT_RUN (already paused in 822b).
+A16 PARTIAL: transport persists across Escena round-trip (twin frame+speed); Rigging space 4 still shell — shared-instant consumption by TASK-824 pending NOT_RUN.
+
+AC1 PASS headless surgery (create/copy-frame, rename+bindings, reorder, exposure, marker, loop; undo/redo; save/reopen). Live Nuevo/Renombrar/Mover buttons NOT_RUN. AC2 PASS headless two actors (ticks 0/3/35/36 -> indices 0/1/11/0, once per crossing per actor). AC3 PASS headless+live. AC4 PASS headless corrupt (zero-size + unparseable diagnose id+field, siblings listed/editable, raw siblings byte-preserved, out-of-atlas crop refused); live corrupt NOT_RUN. AC5 PASS (36->42 ticks; legacy uniform preserved, no silent averaging; view speed vs authoring separated).
+
+Live notes: 822b-reproduciendo-a/b Eventos 10->19 with ultimo evento pisada (once-per-crossing pacing; debug+llvmpipe ~12 FPS, not panel-cost evidence); draft autosave contains prueba@100ms while saved scene stays untouched; known cosmetic 1-frame strip-tint lag behind timecode during playback (tint runs before tick advance). Captures: capturas822/{822b-espacio3,822b-marcador-aplicado,822b-reproduciendo-a,822b-reproduciendo-b,822c-freno,822c-cebolla,822d-exposicion}.png (hashes in drive logs).
+
+Union risks: studio_ui.rs hunks overlap 820 registration sites (mod decl, ResMut images convergent, tools tuple, input branch, panel swap) — textual conflicts expected at union, semantics disjoint per space. 824 must consume animation::State transport for A16. Panel relies on Studio doc/json/root/status + refresh_dirty/autosave_draft via descendant visibility (no studio.rs change). Revert: git revert 9442811 e1f76d8 39e4278 (claim db196aa board-only). Tmpdirs: worktree /var/tmp/mcode-822 (target incl. alsa-shim), TMPDIR /var/tmp/mcode-822-tmpdir (drive822.sh, capturas822/, proyecto822/; podman :Z relabel applied to mounts, host access verified after).
 
 ---
 <!-- COMMENTS:END -->
