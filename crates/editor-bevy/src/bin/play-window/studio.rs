@@ -3405,6 +3405,226 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// UI-C15 gesto A (R07): closing Studio mid-stroke from a
+    /// clean scene (no cancel dispatch at all, as under SIGTERM)
+    /// leaves no draft behind; reopening offers nothing and
+    /// shows the exact initial value.
+    #[test]
+    fn b03_r07_gesto_a_close_midstroke_clean_reopens_without_draft() {
+        let (dir, scene) = project_fixture("b03-r07-gesto-a");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        let saved_bytes = fs::read(&scene).unwrap();
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(9., 9.)))
+            .unwrap();
+        assert_eq!(view_position(&world, floor), (9., 9.), "preview only");
+        assert_eq!(state.doc_position("floor"), Some(Vec2::new(2., 3.)));
+        assert!(state.dirty, "preview marks the working copy only");
+        assert!(
+            !draft_path_for(&scene).exists(),
+            "preview is never autosaved"
+        );
+        drop(state);
+        drop(world);
+
+        let reopened = Studio::read(&scene).unwrap();
+        assert!(
+            reopened.pending_draft.is_none(),
+            "no draft after mid-stroke close"
+        );
+        assert_eq!(
+            reopened.json["entities"][0]["components"][0]["values"]["translation"]["x"],
+            json!(2)
+        );
+        assert!(!reopened.can_undo() && !reopened.can_redo());
+        drop(reopened);
+        let state = Studio::read(&scene).unwrap();
+        let (world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        assert_eq!(view_position(&world, floor), (2., 3.));
+        assert_eq!(fs::read(&scene).unwrap(), saved_bytes);
+        drop(state);
+        drop(world);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// UI-C15 gesto B (R07): a cancelled drag over a prior
+    /// confirmed edit restores that edit everywhere (doc, live
+    /// view, draft file), and the Esc-Esc discard-exit after
+    /// the cancel retires the draft so nothing resurrects.
+    #[test]
+    fn b03_r07_gesto_b_cancel_then_discard_exit_never_resurrects() {
+        let (dir, scene) = project_fixture("b03-r07-gesto-b");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        let draft = draft_path_for(&scene);
+        let confirmed_draft = fs::read(&draft).unwrap();
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(9., 9.)))
+            .unwrap();
+        let err = state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert!(err.contains("Gesture cancelled"), "{err}");
+        assert_eq!(state.position(), Some(Vec2::new(3., 3.)));
+        assert_eq!(view_position(&world, floor), (3., 3.));
+        assert!(state.dirty, "prior confirmed edit survives the cancel");
+        assert_eq!(fs::read(&draft).unwrap(), confirmed_draft);
+
+        // Esc arms the unsaved ask; Esc again discards and exits.
+        let err = state.dispatch(&mut world, Action::Quit).unwrap_err();
+        assert!(err.contains("Unsaved"), "{err}");
+        assert!(draft.exists());
+        state.dispatch(&mut world, Action::Quit).unwrap();
+        assert!(!draft.exists(), "discarded draft must not resurrect");
+        drop(state);
+        drop(world);
+
+        let reopened = Studio::read(&scene).unwrap();
+        assert!(reopened.pending_draft.is_none());
+        assert_eq!(reopened.position(), Some(Vec2::new(2., 3.)));
+        drop(reopened);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// UI-C15 + gesto.md recovery criterion: after a cancelled
+    /// drag, reopening offers the pre-gesture confirmed draft
+    /// (never the preview), and recovering it puts inspector
+    /// and live canvas on the same recovered value.
+    #[test]
+    fn b03_r07_cancelled_gesture_recovers_prior_confirmed_draft() {
+        let (dir, scene) = project_fixture("b03-r07-recover-prior");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, _floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        state.dispatch(&mut world, Action::Move(Vec2::X)).unwrap();
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(9., 9.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::CancelGesture).unwrap();
+        drop(state);
+        drop(world);
+
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+        let offered = state.pending_draft.as_ref().expect("prior draft offered");
+        assert_eq!(envelope_position(&offered.json, "floor"), Some((3., 3.)));
+        state.dispatch(&mut world, Action::RecoverDraft).unwrap();
+        assert_eq!(
+            state.position(),
+            Some(Vec2::new(3., 3.)),
+            "inspector recovered"
+        );
+        assert_eq!(view_position(&world, floor), (3., 3.), "canvas recovered");
+        assert!(state.dirty);
+        assert_eq!(doc_floor(&state.doc), (3., 3.));
+        drop(state);
+        drop(world);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// UI-C13 (position half) + UI-C15 repeat leg: two shared
+    /// transactions undo twice from the SDK surface (Studio
+    /// reloads and reflects each step), redo twice in Studio,
+    /// and a fresh drag confirm still reverts in one step.
+    /// The paint-stroke half stays NOT_RUN: Studio has no
+    /// native painting yet, so it needs the native surface.
+    #[test]
+    fn b03_r07_shared_undo_twice_across_surfaces_and_repeat_confirm_revert() {
+        let (dir, scene) = project_fixture("b03-r07-undo-twice");
+        let mut state = Studio::read(&scene).unwrap();
+        let (mut world, _floor) = studio_world(&dir, &scene, "floor", 2., 3.);
+
+        // tx1: one drag, several preview samples, one transaction.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(4., 3.)))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(5., 3.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::ConfirmGesture).unwrap();
+        // tx2: an independent nudge.
+        state.dispatch(&mut world, Action::Move(Vec2::Y)).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 4.)));
+        assert_eq!(state.service.change_sets().history().get_log_size(), 4);
+        state.dispatch(&mut world, Action::Save).unwrap();
+
+        // SDK surface (same shared service, another view):
+        // undo twice, saving each step; Studio reloads.
+        let shared = state.service.clone();
+        for expected in [(5f32, 3f32), (2f32, 3f32)] {
+            let (info, mut sdk_doc) = shared.open("scenes/main.scene.json").unwrap();
+            let receipt = shared
+                .change_sets()
+                .undo_change_set(&mut sdk_doc, &editor_bevy::operation_log::ProcessorApply)
+                .unwrap();
+            assert_eq!(receipt.op_count, 2, "each transaction undoes as one unit");
+            assert_eq!(
+                doc_floor(&sdk_doc),
+                (f64::from(expected.0), f64::from(expected.1))
+            );
+            shared
+                .save("scenes/main.scene.json", &sdk_doc, Some(&info.revision))
+                .unwrap();
+            state.dispatch(&mut world, Action::Reload).unwrap();
+            assert_eq!(state.position(), Some(Vec2::new(expected.0, expected.1)));
+            assert_eq!(
+                document_revision(&state.doc),
+                document_revision(&sdk_doc),
+                "revisions coherent after reload"
+            );
+        }
+        assert!(!state.can_undo() && state.can_redo());
+
+        // Studio redo replays both transactions in order.
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 3.)));
+        state.dispatch(&mut world, Action::Redo).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 4.)));
+        assert!(!state.can_redo());
+
+        // UI-C15 repeat leg: confirm a new drag, revert in one
+        // step (both axes together), then one cross-surface undo.
+        state
+            .dispatch(&mut world, Action::BeginGesture("floor".into()))
+            .unwrap();
+        state
+            .dispatch(&mut world, Action::DragTo(Vec2::new(7., 7.)))
+            .unwrap();
+        state.dispatch(&mut world, Action::ConfirmGesture).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(7., 7.)));
+        state.dispatch(&mut world, Action::Undo).unwrap();
+        assert_eq!(
+            state.position(),
+            Some(Vec2::new(5., 4.)),
+            "one step reverts the drag"
+        );
+        state.dispatch(&mut world, Action::Save).unwrap();
+        let (info, mut sdk_doc) = shared.open("scenes/main.scene.json").unwrap();
+        shared
+            .change_sets()
+            .undo_change_set(&mut sdk_doc, &editor_bevy::operation_log::ProcessorApply)
+            .unwrap();
+        assert_eq!(doc_floor(&sdk_doc), (5., 3.));
+        shared
+            .save("scenes/main.scene.json", &sdk_doc, Some(&info.revision))
+            .unwrap();
+        state.dispatch(&mut world, Action::Reload).unwrap();
+        assert_eq!(state.position(), Some(Vec2::new(5., 3.)));
+        assert!(state.can_redo());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn invalid_components_return_error_and_legacy_id_defaults_to_stem() {
         let p = Path::new("one.json");
