@@ -1,11 +1,11 @@
 ---
 id: TASK-825
 title: Studio E4-02 | Mantener el rig unido al cuerpo del guardián
-status: To Do
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
-updated_date: '2027-01-01T22:23:40Z'
+updated_date: '2027-01-02T06:10:03Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -93,6 +93,14 @@ Integración técnica: unión rig-cuerpo probada como servicio; sin recorrido vi
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-825", "obligations": [{"id": "UI-R16", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-R17", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T06:10:03Z
+
+---
+
+Reapertura R07 (ventana): claim en rama mcode/task-825 (base 5139061=origin/main, espacio 4 Rigging TASK-824 integrado) en worktree aislado /var/tmp/mcode-825. Reserva: crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (panel Piel/Huesos UI-R16/R17 sobre representacion viva via rig_runtime/RigPreviewState consumido, sin tocar dominio rig). studio_ui.rs preferible cero diff. Prohibidos: sprite_atlas.rs, animation.rs, studio.rs, room_camera.rs. Sin cierre (assessment pendiente).
 
 ---
 <!-- COMMENTS:END -->
