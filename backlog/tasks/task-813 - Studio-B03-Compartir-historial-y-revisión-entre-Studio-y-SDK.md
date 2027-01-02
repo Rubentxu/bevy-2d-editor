@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:14Z'
-updated_date: '2027-01-01T23:22:10Z'
+updated_date: '2027-01-02T02:29:37Z'
 labels:
   - studio-nativo
   - studio-b03
@@ -82,6 +82,14 @@ Integración técnica: historial compartido SDK/servicio probado en dispatch; no
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-813", "obligations": [{"id": "UI-C13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-C15", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T02:29:37Z
+
+---
+
+Claim lote R07-B03 (mcode/task-813, base a32c41c, sin push ni cierre): reserva logica de historial/undo/revision en crates/editor-bevy/src/bin/play-window/studio.rs (secciones de historial, no borrador ya corregido por P0-A salvo consumo) y puente SDK de historial en editor-application si existe. Cerrado a studio_ui.rs (lane 817b), room_camera.rs, dominio atlas/sprites/rig (820-825) y loader (815). Objetivo: cerrar lo dispatch-verificable de UI-C15 (cancelar gesto = valor inicial exacto incluso cerrando a mitad de trazo; confirmar + revertir en un paso repetido) y UI-C13 (deshacer compartido entre superficies dos veces); lo que exija ventana real queda obligacion native-studio NOT_RUN, nunca PASS.
 
 ---
 <!-- COMMENTS:END -->
