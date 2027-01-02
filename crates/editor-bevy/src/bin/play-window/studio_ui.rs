@@ -1,6 +1,12 @@
 use super::*;
 use bevy::ecs::system::SystemParam;
 
+// TASK-820 (E2-01 R07): the Sprite y Atlas space lives in its
+// own module; this file only registers it (see the panel swap
+// in `setup` and the bounded `input` branch below).
+#[path = "studio_spaces/sprite_atlas.rs"]
+pub(super) mod sprite_atlas;
+
 #[derive(Component)]
 pub(super) struct Tool(pub(super) Action);
 #[derive(Component)]
@@ -262,6 +268,8 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
     // markers, and the root/middle row are pick-ignored
     // containers (the canvas shows through the middle).
     commands.insert_resource(ActiveSpace::default());
+    // TASK-820: space-2 panel state (its module owns the rest).
+    commands.insert_resource(sprite_atlas::State::default());
     let row = || Node {
         width: percent(100),
         column_gap: px(8),
@@ -439,7 +447,9 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
                             ),
                         ],
                     ),
-                    space_shell(StudioSpace::SpriteAtlas),
+                    // TASK-820: space 2 is its module's panel
+                    // (same SpaceShell marker/visibility).
+                    sprite_atlas::panel(),
                     space_shell(StudioSpace::Animation),
                     space_shell(StudioSpace::Rigging),
                 ],
@@ -540,7 +550,12 @@ pub(super) struct InputRes<'w> {
     mode: Res<'w, PlayMode>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
-    images: Res<'w, Assets<Image>>,
+    // TASK-820: ResMut so the sprite panel can upload its canvas.
+    images: ResMut<'w, Assets<Image>>,
+    // TASK-820: project root for the sprite panel's guarded
+    // loads (optional: twin apps without identity fall back to
+    // the scene path in the calling branch).
+    identity: Option<Res<'w, PlayerIdentity>>,
 }
 
 // TASK-818 adds typed-text + panel-hover params (9 total):
@@ -557,6 +572,8 @@ pub(super) fn input(
     mut tools: Query<(
         Option<&Tool>,
         Option<&SpaceTab>,
+        Option<&sprite_atlas::Button>,
+        Option<&mut BorderColor>,
         &Hovered,
         &mut BackgroundColor,
     )>,
@@ -565,13 +582,25 @@ pub(super) fn input(
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     sprites: Query<(&SceneStableId, &Transform, &Sprite, &Anchor, &Visibility)>,
+    // TASK-820: space-2 panel params (consumed only by the
+    // bounded SpriteAtlas branch below; inert elsewhere).
+    sprite_state: Option<ResMut<sprite_atlas::State>>,
+    sprite_canvas: Query<(
+        &sprite_atlas::Canvas,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &mut ImageNode,
+        &mut Node,
+    )>,
+    sprite_labels: Query<(&sprite_atlas::Label, &mut Text)>,
 ) {
     let InputRes {
         mut s,
         mode,
         keys,
         mouse,
-        images,
+        mut images,
+        identity,
     } = res;
     // TASK-818 (UI-C06): typed inspector text accumulates in
     // the field-edit buffer only. Text arriving outside an
@@ -632,7 +661,8 @@ pub(super) fn input(
     let active_space = space.as_ref().map_or(StudioSpace::Scene, |s| s.0);
     let mut clicked = None;
     let mut tab_clicked = None;
-    for (tool, tab, hover, mut color) in &mut tools {
+    let mut sprite_clicked = None;
+    for (tool, tab, sprite_btn, mut sprite_border, hover, mut color) in &mut tools {
         if let Some(tab) = tab {
             let tint = if tab.0 == active_space {
                 TEAL
@@ -646,6 +676,61 @@ pub(super) fn input(
             }
             if hover.0 && click {
                 tab_clicked = Some(tab.0)
+            }
+            continue;
+        }
+        // TASK-820: space-2 panel buttons. Swatches own their
+        // background (the palette color) and active border
+        // (UI-T05); other buttons tint like tools. The action
+        // itself runs in the SpriteAtlas branch below — never
+        // through `Action` (that enum lives in studio.rs).
+        if let Some(btn) = sprite_btn {
+            let kind = btn.0;
+            match kind {
+                sprite_atlas::Kind::Swatch(i) => {
+                    let c = sprite_state
+                        .as_ref()
+                        .map_or([128, 128, 128, 255], |st| st.palette_color(i));
+                    let bg =
+                        Color::srgb(c[0] as f32 / 255., c[1] as f32 / 255., c[2] as f32 / 255.);
+                    if color.0 != bg {
+                        color.0 = bg
+                    }
+                    if let Some(border) = sprite_border.as_deref_mut() {
+                        let active = sprite_state.as_ref().is_some_and(|st| {
+                            st.tool() == sprite_atlas::Tool::Pencil && st.color() == c
+                        });
+                        let want = if active {
+                            BorderColor::from(TEAL)
+                        } else {
+                            BorderColor::DEFAULT
+                        };
+                        if *border != want {
+                            *border = want
+                        }
+                    }
+                }
+                _ => {
+                    let active_tool = sprite_state.as_ref().is_some_and(|st| {
+                        (matches!(kind, sprite_atlas::Kind::Pencil)
+                            && st.tool() == sprite_atlas::Tool::Pencil)
+                            || (matches!(kind, sprite_atlas::Kind::Eraser)
+                                && st.tool() == sprite_atlas::Tool::Eraser)
+                    });
+                    let tint = if hover.0 {
+                        Color::srgb(0.18, 0.42, 0.55)
+                    } else if active_tool || matches!(kind, sprite_atlas::Kind::Regenerate) {
+                        TEAL
+                    } else {
+                        BUTTON
+                    };
+                    if color.0 != tint {
+                        color.0 = tint
+                    }
+                }
+            }
+            if hover.0 && click {
+                sprite_clicked = Some(kind)
             }
             continue;
         }
@@ -741,6 +826,40 @@ pub(super) fn input(
     } else if let Some(action) = clicked {
         action
     } else if *mode == PlayMode::Playing {
+        return;
+    } else if active_space == StudioSpace::SpriteAtlas {
+        // TASK-820: space 2 is owned by its module (paint,
+        // regenerate, palette). Escena shortcuts stay inactive
+        // here exactly as in the other shells; Quit/F1/F5 and
+        // top-bar clicks already ran above.
+        let project_dir = identity.as_ref().map_or_else(
+            || {
+                s.scene_path
+                    .parent()
+                    .and_then(|scenes| scenes.parent())
+                    .map(|root| root.to_path_buf())
+                    .unwrap_or_default()
+            },
+            |identity| identity.project_dir.clone(),
+        );
+        let sprite_cursor = windows.single().ok().and_then(|window| {
+            window
+                .cursor_position()
+                .map(|pos| (pos, window.scale_factor()))
+        });
+        sprite_atlas::tick(
+            sprite_state,
+            &s,
+            &project_dir,
+            &keys,
+            &mouse,
+            sprite_cursor,
+            editing,
+            sprite_clicked,
+            &mut images,
+            sprite_canvas,
+            sprite_labels,
+        );
         return;
     } else if active_space != StudioSpace::Scene {
         // TASK-819: spaces 2–4 are shells in this lane — the
