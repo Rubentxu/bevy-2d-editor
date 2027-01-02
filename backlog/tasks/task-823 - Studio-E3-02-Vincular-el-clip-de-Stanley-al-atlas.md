@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:43Z'
-updated_date: '2027-01-02T06:09:15Z'
+updated_date: '2027-01-02T06:24:28Z'
 labels:
   - studio-nativo
   - studio-e3-02
@@ -85,6 +85,14 @@ created: 2027-01-02T06:09:15Z
 ---
 
 Claim R07-U: obligaciones de ventana UI-S13/UI-S14 en rama mcode/task-823 (worktree /var/tmp/mcode-823) sobre origin/main 5139061. Reserva: crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (vinculo clip-atlas Stanley + puerta visible); studio_ui.rs cero diff previsto; dominio clips/atlas solo consumo (link_stanley_run_clip/run_clip_export_blockers ya integrados). Sin cierre: assessment pendiente.
+
+---
+
+created: 2027-01-02T06:24:28Z
+
+---
+
+Evidencia R07-U ventana (sin cierre; assessment pendiente). Commits: claim 5a3e512 + feat a762706 sobre origin/main 5139061, rama mcode/task-823. Cambios: crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (+886/-2: seccion TASK-823 vinculo Stanley + puerta visible, host Linkage, commits vincular/desvincular con instantanea de panel, resolucion de atlas con fallback a subcarpeta) y crates/editor-bevy/src/preview_runtime.rs (+9: re-export de visibilidad del servicio E3-02 para el bin; modulo de dominio intacto, fuera de la reserva estricta y declarado). studio_ui.rs cero diff. Tests (bld, TMPDIR=/var/tmp/mcode-823-tmpdir, CARGO_TARGET_DIR=worktree/target): bin studio::ui::animation::tests 17/17 (5 nuevos: stanley_link_persists_plays_undoes_and_unlinks, gate_blocker_lines_name_clip_frame_and_reason, stanley_link_negatives_mutate_nothing, atlas_resolution_finds_stanley_subdir_and_reports_absent, native_space3_stanley_link_play_and_unlink); suite bin completa 132/132; lib e302 7/7; clippy sin hallazgos en tocados; rustfmt en tocados (drift ajeno revertido). Ventana viva podman localhost/mcode-live Xvfb :99 1280x800, copia Islas proyecto-823, drive823.sh: 823-espacio3 511172d0 (ambar UI-S13 'player editor.Sprite2D.clip: Sin clip vinculado (asset stanley.png)' + boton Vincular Correr + puerta sin bloqueos), 823-vinculado b59c8b5a (Correr 12 fotogramas, preview celda 24 origen 0,384 de movimiento.png, fila vinculado, puerta sin bloqueos), 823-reproduciendo-a bf2ed035 (09/12, 0.400 s, Reproduciendo, Eventos 6 ultimo paso) y 823-reproduciendo-b 379c3644, 823-desvinculado 44022b92 (ambar vuelve con preview aun reproduciendo; definicion queda). Draft tras desvincular: Correr (movimiento.png, 12f, paso@0) + player sin clip, asset stanley.png; escena guardada intacta (sin clic Save en vivo). UI-S13 PASS viva (aviso con actor/campo/asset; no se limpia al probar: filas leen el binding guardado, preview sigue). UI-S14 PASS viva en activar/vincular, reproducir y desactivar/desvincular; velocidad 2x y paso de cuadro PASS headless (twin), NOT_RUN por clic en vivo; pivote NOT_RUN por hueco A13 (sin campo pivot en AnimationClip: NO inventado; anchor BottomCenter intacto; reproduccion: readout origen 0,384 celda 24 sin alineacion por pivote); retoque en sala NOT_RUN (REF-OT-02, studio_ui fuera de reserva). NOT_RUN declarados: clic Save en vivo (persistencia save+reopen PASS headless), puerta con bloqueos en vivo (fixture sin bloqueos; lineas Roto frame 0 PASS headless), exportador real (puerta de dominio), invalidacion tras reempaquetar E2-02. Riesgos de union: re-export en preview_runtime.rs (1 linea logica) y zonas anexas en animation.rs sobre la lane 822 (instantanea Snapshot compartida ya existente). Revert: git revert a762706 5a3e512. Tmpdirs: worktree /var/tmp/mcode-823 (target+alsa-shim), TMPDIR /var/tmp/mcode-823-tmpdir (live-stage + capturas). Estado: In Progress, AC5 para assessment (A13/REF-OT-02 honesto, sin PASS falso).
 
 ---
 <!-- COMMENTS:END -->
