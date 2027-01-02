@@ -35,6 +35,15 @@ impl Default for EditorViewState {
     }
 }
 
+/// Side-panel widths of the Studio layout (`studio_ui::setup`:
+/// Hierarchy on the left, Inspector on the right, both fixed
+/// with `flex_shrink: 0`). One shared source for the layout
+/// and for `fit` below, so the widths `fit` discounts in Edit
+/// can never drift from the panels actually on screen
+/// (UI-S01, TASK-818 R07).
+pub(super) const HIERARCHY_PANEL_WIDTH: f32 = 204.0;
+pub(super) const INSPECTOR_PANEL_WIDTH: f32 = 264.0;
+
 impl EditorViewState {
     pub(super) fn zoom_by(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.25, 8.0);
@@ -133,12 +142,35 @@ pub(super) fn capture(world: &mut World, entities: &[Entity]) {
 }
 
 fn fit(bounds: Rect, size: Vec2, edit: bool) -> Option<(Vec2, f32)> {
-    let available = size - Vec2::new(24.0, if edit { 176.0 } else { 24.0 });
+    // TASK-818 (UI-S01): in Edit the side panels are in-flow
+    // and always on screen, so a room fitted to the whole
+    // window slides under Hierarchy/Inspector (Stanley born
+    // half-covered, the door at (270, -102) off-canvas at
+    // 1280x800 and 1440x900). Discount their real widths
+    // (shared constants with `studio_ui`) plus the same 24px
+    // total margin Play keeps, and centre on the canvas
+    // between them: its centre sits `(left - right) / 2` px
+    // from the window centre, so the camera centre shifts by
+    // the opposite amount at the fitted scale. Play (panels
+    // hidden) keeps the whole-window framing unchanged.
+    let (discount_x, canvas_dx_px) = if edit {
+        (
+            HIERARCHY_PANEL_WIDTH + INSPECTOR_PANEL_WIDTH + 24.0,
+            (HIERARCHY_PANEL_WIDTH - INSPECTOR_PANEL_WIDTH) / 2.0,
+        )
+    } else {
+        (24.0, 0.0)
+    };
+    let available = size - Vec2::new(discount_x, if edit { 176.0 } else { 24.0 });
     if available.min_element() <= 0.0 {
         return None;
     }
     let scale = (bounds.size() / available).max_element();
-    (scale <= 1.0).then_some((bounds.center(), scale.max(0.25)))
+    let projected = scale.max(0.25);
+    (scale <= 1.0).then_some((
+        bounds.center() + Vec2::new(-canvas_dx_px * projected, 0.0),
+        projected,
+    ))
 }
 
 pub(super) fn follow_player_camera(
@@ -199,14 +231,68 @@ mod tests {
         let center = Vec2::new(37.0, -20.0);
         let room = Rect::from_center_size(center, Vec2::new(640.0, 384.0));
         let screen = Vec2::new(960.0, 640.0);
-        for studio in [true, false] {
-            let (target, scale) = fit(room, screen, studio).unwrap();
-            assert_eq!(target, center);
-            assert!(scale < 1.0);
-            assert!(room.height() / scale <= if studio { 464.01 } else { 616.01 });
-        }
+        // Play keeps the whole-window framing: centred on the
+        // room, no panel discount (the panels are hidden).
+        let (target, scale) = fit(room, screen, false).unwrap();
+        assert_eq!(target, center);
+        assert!(scale < 1.0);
+        assert!(room.height() / scale <= 616.01);
         let wide = Rect::from_center_size(center, Vec2::new(4096.0, 800.0));
         assert!(fit(wide, screen, false).is_none());
+    }
+
+    #[test]
+    fn edit_fit_discounts_side_panels_and_centers_on_canvas() {
+        // UI-S01 at the two working resolutions: the muelle
+        // room is 640x384 centred on the origin; the door
+        // (goal) sits at (270, -102) with half-width 28 and
+        // Stanley (player) at (-270, -116) with half-width 32.
+        // Both must land fully inside the canvas between the
+        // Hierarchy (left) and Inspector (right) panels.
+        let room = Rect::from_center_size(Vec2::ZERO, Vec2::new(640.0, 384.0));
+        for (w, h) in [(1280.0, 800.0), (1440.0, 900.0)] {
+            let (center, scale) = fit(room, Vec2::new(w, h), true).unwrap();
+            let panels = HIERARCHY_PANEL_WIDTH + INSPECTOR_PANEL_WIDTH;
+            let expected = (640.0 / (w - panels - 24.0)).max(384.0 / (h - 176.0));
+            assert!(
+                (scale - expected).abs() < 1e-4,
+                "{w}x{h}: scale {scale} != panel-discounted {expected}"
+            );
+            // World x -> screen px under this camera.
+            let px = |world_x: f32| w / 2.0 + (world_x - center.x) / scale;
+            let canvas_left = HIERARCHY_PANEL_WIDTH;
+            let canvas_right = w - INSPECTOR_PANEL_WIDTH;
+            // The room centre lands on the canvas centre.
+            assert!(
+                (px(0.0) - (canvas_left + canvas_right) / 2.0).abs() < 1e-3,
+                "{w}x{h}: room centre off canvas centre"
+            );
+            // Door fully visible between the panels.
+            assert!(
+                px(270.0) - 28.0 / scale >= canvas_left,
+                "{w}x{h}: door left under Hierarchy"
+            );
+            assert!(
+                px(270.0) + 28.0 / scale <= canvas_right,
+                "{w}x{h}: door right under Inspector"
+            );
+            // Stanley born complete, clear of Hierarchy.
+            assert!(
+                px(-270.0) - 32.0 / scale >= canvas_left,
+                "{w}x{h}: Stanley under Hierarchy"
+            );
+            assert!(
+                px(-270.0) + 32.0 / scale <= canvas_right,
+                "{w}x{h}: Stanley under Inspector"
+            );
+            // And the whole fitted room fits the canvas width.
+            assert!(px(-320.0) >= canvas_left && px(320.0) <= canvas_right);
+        }
+        // Below the working size a 640-wide room no longer
+        // fits the canvas at unit scale: no fit (manual
+        // pan/zoom from the origin), never a fit that hides
+        // the room under the panels.
+        assert!(fit(room, Vec2::new(960.0, 640.0), true).is_none());
     }
 
     #[test]

@@ -230,7 +230,25 @@ fn space_shell(space: StudioSpace) -> impl Bundle {
         ],
     )
 }
-pub(super) fn setup(mut commands: Commands) {
+pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::text::Font>>>) {
+    // TASK-817 (UI-C04 R07): replace Bevy's embedded default
+    // font (FiraMono-subset, ASCII-only — ó, °, ×, ·, —, →, ±
+    // all rendered as □ in the tab strip and inspector) with
+    // the vendored DejaVu Sans at the same default handle, so
+    // every Studio/default-font text — tabs, inspector, status
+    // and project-data names like «Raíces» — shapes with real
+    // glyphs. The face ships in `assets/fonts` with its
+    // license and is embedded at compile time (no filesystem
+    // lookup, works from any cwd). Headless twins without a
+    // text plugin have no `Assets<Font>` and simply skip this.
+    if let Some(mut fonts) = fonts {
+        let _ = fonts.insert(
+            bevy::asset::AssetId::<bevy::text::Font>::default(),
+            bevy::text::Font::from_bytes(
+                include_bytes!("../../../assets/fonts/DejaVuSans.ttf").to_vec(),
+            ),
+        );
+    }
     // TASK-819 (E1-03/B02 R07): one in-flow column root owns
     // every chrome region — top bar, middle row (hierarchy |
     // canvas | inspector) and the resource strip share the
@@ -334,7 +352,9 @@ pub(super) fn setup(mut commands: Commands) {
                         Hovered::default(),
                         Pickable::default(),
                         Node {
-                            width: px(204),
+                            // Shared with `room_camera::fit` (UI-S01):
+                            // the fit discounts exactly this width.
+                            width: px(super::super::room_camera::HIERARCHY_PANEL_WIDTH),
                             flex_shrink: 0.0,
                             padding: UiRect::axes(px(8), px(8)),
                             row_gap: px(4),
@@ -364,7 +384,7 @@ pub(super) fn setup(mut commands: Commands) {
                         Hovered::default(),
                         Pickable::default(),
                         Node {
-                            width: px(264),
+                            width: px(super::super::room_camera::INSPECTOR_PANEL_WIDTH),
                             flex_shrink: 0.0,
                             padding: UiRect::axes(px(10), px(10)),
                             row_gap: px(8),
@@ -1356,5 +1376,159 @@ mod space_tests {
         app.update();
         assert_eq!(active(&app), StudioSpace::Scene);
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+// ─── TASK-817 (UI-C04 R07) default-font glyph tests ──────────
+// Headless twin for the □ failure: Bevy's embedded default
+// font is an ASCII subset, so any non-ASCII Studio text
+// («Animación», «Rot 0°») shaped to .notdef. These tests pin
+// (a) that `setup` installs the vendored DejaVu Sans at the
+// default font handle and (b) that the embedded face's cmap
+// maps every glyph class the current window texts use.
+// The live-window pass still owns the final visual verdict.
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    fn be16(bytes: &[u8], off: usize) -> u16 {
+        u16::from_be_bytes([bytes[off], bytes[off + 1]])
+    }
+    fn be32(bytes: &[u8], off: usize) -> u32 {
+        u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+    }
+
+    /// Glyph id for `cp` from the first Unicode cmap subtable
+    /// (format 12 preferred, then format 4); 0 is .notdef.
+    fn glyph_for(bytes: &[u8], cp: u32) -> u32 {
+        let num_tables = be16(bytes, 4) as usize;
+        let mut cmap_off = 0usize;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            if &bytes[rec..rec + 4] == b"cmap" {
+                cmap_off = be32(bytes, rec + 8) as usize;
+            }
+        }
+        assert!(cmap_off > 0, "font has no cmap table");
+        let n_sub = be16(bytes, cmap_off + 2) as usize;
+        let mut chosen: Option<(u16, usize)> = None;
+        for i in 0..n_sub {
+            let sub_off = cmap_off + be32(bytes, cmap_off + 8 + i * 8) as usize;
+            let fmt = be16(bytes, sub_off);
+            if fmt == 12 || (fmt == 4 && chosen.is_none()) {
+                chosen = Some((fmt, sub_off));
+                if fmt == 12 {
+                    break;
+                }
+            }
+        }
+        let (fmt, base) = chosen.expect("no cmap format 4/12 subtable");
+        if fmt == 12 {
+            let n_groups = be32(bytes, base + 12) as usize;
+            let (mut lo, mut hi) = (0usize, n_groups);
+            while lo < hi {
+                let mid = (lo + hi) / 2;
+                let g = base + 16 + mid * 12;
+                let (start, end, first_glyph) =
+                    (be32(bytes, g), be32(bytes, g + 4), be32(bytes, g + 8));
+                if cp < start {
+                    hi = mid;
+                } else if cp > end {
+                    lo = mid + 1;
+                } else {
+                    return first_glyph + (cp - start);
+                }
+            }
+            return 0;
+        }
+        // Format 4 (BMP only).
+        if cp > 0xFFFF {
+            return 0;
+        }
+        let seg_count = (be16(bytes, base + 6) / 2) as usize;
+        let end_off = base + 14;
+        let start_off = end_off + seg_count * 2 + 2;
+        let delta_off = start_off + seg_count * 2;
+        let range_off = delta_off + seg_count * 2;
+        for i in 0..seg_count {
+            let end_code = be16(bytes, end_off + i * 2) as u32;
+            if cp > end_code {
+                continue;
+            }
+            let start_code = be16(bytes, start_off + i * 2) as u32;
+            if cp < start_code {
+                return 0;
+            }
+            let delta =
+                i16::from_be_bytes([bytes[delta_off + i * 2], bytes[delta_off + i * 2 + 1]]) as i32;
+            let range_delta = be16(bytes, range_off + i * 2) as usize;
+            if range_delta == 0 {
+                return ((cp as i32 + delta) & 0xFFFF) as u32;
+            }
+            let glyph_index_off = range_off + i * 2 + range_delta + (cp - start_code) as usize * 2;
+            let gid = be16(bytes, glyph_index_off) as i32;
+            return if gid == 0 {
+                0
+            } else {
+                ((gid + delta) & 0xFFFF) as u32
+            };
+        }
+        0
+    }
+
+    #[test]
+    fn embedded_default_font_covers_current_window_glyphs() {
+        let bytes: &[u8] = include_bytes!("../../../assets/fonts/DejaVuSans.ttf");
+        assert_eq!(
+            &bytes[..4],
+            &[0x00, 0x01, 0x00, 0x00],
+            "vendored font is TTF"
+        );
+        assert!(bytes.len() > 100_000, "full face, not the ASCII subset");
+        // Every character class the live window showed as □
+        // (tab «Animación», inspector «Rot 0° / 0.63×0.63»,
+        // status «— · → ±») plus Spanish data («Raíces»).
+        for ch in "ó°×·—–→±íáéúñüÁ…".chars() {
+            assert_ne!(
+                glyph_for(bytes, ch as u32),
+                0,
+                "embedded font misses {ch:?} (U+{:04X})",
+                ch as u32
+            );
+        }
+        for sample in [
+            "Animación",
+            "Rot 0°",
+            "0.63×0.63",
+            "Raíces",
+            "Sin clip vinculado",
+            "F2 save & open · F3 discard & open · F4 cancel",
+        ] {
+            for ch in sample.chars() {
+                assert_ne!(
+                    glyph_for(bytes, ch as u32),
+                    0,
+                    "misses {ch:?} in {sample:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn setup_installs_vendored_font_at_default_handle() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<Assets<bevy::text::Font>>();
+        app.add_systems(Startup, setup);
+        app.update();
+        let fonts = app.world().resource::<Assets<bevy::text::Font>>();
+        let installed = fonts
+            .get(bevy::asset::AssetId::<bevy::text::Font>::default())
+            .expect("setup must install a font at the default handle");
+        assert_eq!(
+            installed.data.len(),
+            include_bytes!("../../../assets/fonts/DejaVuSans.ttf").len(),
+            "default handle must hold the vendored DejaVu face"
+        );
     }
 }
