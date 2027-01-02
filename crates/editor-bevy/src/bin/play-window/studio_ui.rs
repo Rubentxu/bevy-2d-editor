@@ -11,6 +11,11 @@ pub(super) mod sprite_atlas;
 // `setup` and the bounded `input` branch below).
 #[path = "studio_spaces/animation.rs"]
 pub(super) mod animation;
+// TASK-824 (E4-01 R07): contenido del espacio 4 Rigging
+// (panel + estado local + tests en su módulo); este fichero
+// solo lo registra (decl/setup/input) sin tocar `studio.rs`.
+#[path = "studio_spaces/rigging.rs"]
+pub(super) mod rigging;
 
 #[derive(Component)]
 pub(super) struct Tool(pub(super) Action);
@@ -277,6 +282,8 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
     commands.insert_resource(sprite_atlas::State::default());
     // TASK-822: space-3 panel state (its module owns the rest).
     commands.insert_resource(animation::State::default());
+    // TASK-824: space-4 panel state (its module owns the rest).
+    commands.insert_resource(rigging::RiggingState::default());
     let row = || Node {
         width: percent(100),
         column_gap: px(8),
@@ -460,7 +467,9 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
                     // TASK-822: space 3 is its module's panel
                     // (same SpaceShell marker/visibility).
                     animation::panel(),
-                    space_shell(StudioSpace::Rigging),
+                    // TASK-824: space 4 is its module's panel
+                    // (same SpaceShell marker/visibility).
+                    rigging::rigging_shell(),
                 ],
             ),
             // Scene resources (bottom strip, bounded by the
@@ -625,12 +634,32 @@ pub(super) struct AnimRes<'w, 's> {
     hosts: Query<'w, 's, (Entity, &'static animation::Host, Option<&'static Children>)>,
 }
 
+// TASK-824 (space 4) panel params, bundled likewise. The
+// label query carries `Without` filters for the space-2/3
+// label markers so Bevy's access analysis sees it as
+// disjoint from both (all three write `Text` mutably;
+// B0001 otherwise). Consumed only by the Rigging arm
+// below; inert elsewhere.
+#[derive(SystemParam)]
+pub(super) struct RigRes<'w, 's> {
+    commands: Commands<'w, 's>,
+    state: Option<ResMut<'w, rigging::RiggingState>>,
+    host: Query<'w, 's, Entity, With<rigging::RigPanelHost>>,
+    rows: Query<'w, 's, (Entity, &'static rigging::RigBoneRow)>,
+    labels: Query<
+        'w,
+        's,
+        (&'static rigging::RigLabel, &'static mut Text),
+        (Without<sprite_atlas::Label>, Without<animation::Label>),
+    >,
+}
+
 // One query for tools and space tabs: both mutate
 // `BackgroundColor`, so separate queries would conflict
 // (B0001). An entity carries at most one of the markers.
 // Aliased so the `input` signature stays readable
 // (clippy::type_complexity).
-type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g> = Query<
+type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g, 'h> = Query<
     'w,
     's,
     (
@@ -638,30 +667,33 @@ type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g> = Query<
         Option<&'b SpaceTab>,
         Option<&'c sprite_atlas::Button>,
         Option<&'d animation::Button>,
-        Option<&'e mut BorderColor>,
-        &'f Hovered,
-        &'g mut BackgroundColor,
+        Option<&'e rigging::RigButton>,
+        Option<&'f mut BorderColor>,
+        &'g Hovered,
+        &'h mut BackgroundColor,
     ),
 >;
 
 // TASK-818 adds typed-text + panel-hover params (9 total):
 // the input arbitration reads/writes them in one pass.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn input(
     res: InputRes,
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_>,
+    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     sprites: Query<(&SceneStableId, &Transform, &Sprite, &Anchor, &Visibility)>,
-    // TASK-820/TASK-822: bundled panel params (SpriteRes /
-    // AnimRes above; inert outside their branches).
+    // TASK-820/TASK-822/TASK-824: bundled panel params
+    // (SpriteRes / AnimRes / RigRes above; inert outside
+    // their branches).
     sprite_res: SpriteRes<'_, '_>,
     mut anim_res: AnimRes<'_, '_>,
+    mut rig_res: RigRes<'_, '_>,
 ) {
     let InputRes {
         mut s,
@@ -741,7 +773,10 @@ pub(super) fn input(
     let mut tab_clicked = None;
     let mut sprite_clicked = None;
     let mut anim_clicked = None;
-    for (tool, tab, sprite_btn, anim_btn, mut sprite_border, hover, mut color) in &mut tools {
+    let mut rig_clicked = None;
+    for (tool, tab, sprite_btn, anim_btn, rig_button, mut sprite_border, hover, mut color) in
+        &mut tools
+    {
         if let Some(tab) = tab {
             let tint = if tab.0 == active_space {
                 TEAL
@@ -836,6 +871,32 @@ pub(super) fn input(
             }
             if hover.0 && click {
                 anim_clicked = Some(btn.0.clone())
+            }
+            continue;
+        }
+        // TASK-824: rigging buttons share this loop (same
+        // BackgroundColor ownership); the selected bone row
+        // tints teal like the active tab, clicks resolve
+        // here and act in the space-4 arm below.
+        if let Some(rig_button) = rig_button {
+            let selected = matches!(
+                rig_button,
+                rigging::RigButton::Bone(id)
+                    if rig_res.state.as_deref().and_then(|st| st.selected.as_deref())
+                        == Some(id.as_str())
+            );
+            let tint = if selected {
+                TEAL
+            } else if hover.0 {
+                Color::srgb(0.18, 0.42, 0.55)
+            } else {
+                BUTTON
+            };
+            if color.0 != tint {
+                color.0 = tint
+            }
+            if hover.0 && click {
+                rig_clicked = Some(rig_button.clone())
             }
             continue;
         }
@@ -1000,6 +1061,28 @@ pub(super) fn input(
         // Escena canvas shortcuts, drops and picks below them
         // stay inactive until Digit1/a tab returns to Escena.
         // Quit/F1/F5 and top-bar clicks already ran above.
+        // TASK-824 (E4-01 R07): space 4 has real content —
+        // its arm resolves panel clicks/keys against the
+        // document via RigService (same guards as tabs).
+        if active_space == StudioSpace::Rigging
+            && *mode != PlayMode::Playing
+            && !help_open
+            && !editing
+            && let Some(st) = rig_res.state.as_deref_mut()
+        {
+            let host = rig_res.host.single().ok();
+            rigging::handle(
+                &mut rig_res.commands,
+                &mut s,
+                st,
+                host,
+                &mut rig_res.rows,
+                &mut rig_res.labels,
+                rig_clicked,
+                &keys,
+                shift,
+            );
+        }
         return;
     } else if let Some(file) = drop {
         // TASK-818 (AC1): a PNG drop places a new entity; any
