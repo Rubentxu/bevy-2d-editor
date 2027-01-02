@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@mcode-goal'
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-02T03:06:24Z'
+updated_date: '2027-01-02T11:46:55Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -128,6 +128,14 @@ created: 2027-01-02T03:06:24Z
 ---
 
 Addendum: 817b landed on origin/main (ffb9fa6) during this lane; branch rebased cleanly onto it (no conflicts; merge-tree preview clean). Final candidate hashes: 97f77fb claim, b4f6007 feat, 0b6ed26 refactor, 906c327 evidence (pre-rebase SHAs in the evidence comment above were 9f36618/ffea381/eb774b4/eab1cbd). Post-rebase: bin suite 105/105 (817b +3 tests included, mine unchanged 8/8); diff vs origin/main = 3 files (backlog, new sprite_atlas.rs, studio_ui.rs +123-4 in 10 bounded hunks). Post-rebase live run (tag 820rb, fixture reset): capturas820/820rb-regenerado.png viewed - panel renders with 817b DejaVu font, Regenerado status revision ec77189cda/pixeles c1b9f2fa76 identical to pre-rebase run, disk retouch (0,0)(1,0) magenta + base intact + PNG magic. No push, no close.
+
+---
+
+created: 2027-01-02T11:46:55Z
+
+---
+
+Claim lote carga meta-only (2027-01-02): implementador en worktree /var/tmp/mcode-820load rama mcode/task-820load base origin/main 1050d60 (no habian aterrizado 812/819). Objetivo: abrir en el panel del espacio 2 un recurso con .png.meta.json y sin .sprite.json (p. ej. stanley.png de Islas) cargando el PNG visible sin inventar identidad y sin escribir al cargar; regenerar solo desde accion explicita siguiendo el servicio E2-01 ya integrado (sprite_cli). Reserva: solo crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (loader del panel), consumo de sprite_cli; sin tocar studio_ui.rs salvo imprescindible (preferible cero), animation.rs, rigging.rs, studio.rs, room_camera.rs ni otros worktrees. Sin cambio de estado, sin cierre, sin push. Builds bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-820load-tmpdir.
 
 ---
 <!-- COMMENTS:END -->

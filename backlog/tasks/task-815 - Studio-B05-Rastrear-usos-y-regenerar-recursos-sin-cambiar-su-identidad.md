@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
-updated_date: '2027-01-02T08:49:01Z'
+updated_date: '2027-01-02T11:46:56Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -98,6 +98,14 @@ created: 2027-01-02T08:49:01Z
 ---
 
 Evidencia lote ventana UI-S12 (sin cierre; assessment pendiente). Commits: claim a9ddbd6 + feat 21e8cc1 sobre origin/main 52f2f05, rama mcode/task-815ui, worktree /var/tmp/mcode-815ui. Unico fichero de codigo: crates/editor-bevy/src/bin/play-window/studio_ui.rs (+746/-5); studio.rs, studio_spaces/* y reimport.rs intactos (sin getter nuevo: desde el modulo hijo ui se alcanzan Studio.doc/root/status y select_by_id sin invadir studio.rs). Cableado: boton Abrir fuente desde el uso en el panel del inspector (marcador propio OpenSourceFromUseButton, sin tocar Action de studio.rs) + atajo O; resuelve con open_source_from_use sobre Studio.doc y catalogo reconstruido de project.json scene_assets (persistente); si la ruta no esta en catalogo pero el archivo existe en resources/ (convencion del panel SpriteAtlas TASK-820) abre marcando sin id en el catalogo, nunca inventando identidad. Navega ActiveSpace a SpriteAtlas guardando snapshot (escena, entity_id, posicion, ruta, SourceSpace). Boton Volver a Escena en la barra superior (visible en todo espacio) y vuelta por pestana/digito 1 restauran seleccion por id y comparan posicion con el snapshot. Negativos solo escriben status: sin seleccion, uso sin referencia abrible y referencia colgante nombrada (ghost.png: sin navegar ni mutar json/revision). Tests focales nuevos (4, bld rust, TMPDIR=/var/tmp/mcode-815ui-tmpdir, CARGO_TARGET_DIR=$PWD/target): source_from_use 4/4 (boton+ida+vuelta restauran jugador (-270,-116) con bytes intactos, teclado O/1, negativos x3, AtlasRef->SourceSpace::Atlas); regresion space_tests 2/2 + font_tests 2/2; suite completa del binario play-window 143/143. cargo check --bin play-window exit 0 con 0 avisos en lineas nuevas (4 avisos preexistentes en studio.rs); clippy --bin play-window bloqueado por error deny preexistente never_loop en crates/editor-model/src/atlas.rs:1745 (fichero no tocado; mismo error documentado por el lote de servicio). Ventana real podman localhost/mcode-live (Xvfb :99 1280x800, binario debug montado :ro,z, proyecto copia de proyecto-1280/muelle en /var/tmp/mcode-815ui-tmpdir/proyecto-815, nunca DISPLAY del host): inicial sha256 98d4804a... (Player/stanley.png seleccionado, X -270.0 Y -116.0, boton visible); clic Abrir fuente -> Sprite y Atlas stanley.png sha256 2161f8b1... (pestana 2 activa, Volver en teal); clic Volver a Escena -> Escena sha256 f0151439... (Player recuperado en (-270,-116), status Fuente cerrada (Sprite stanley.png)); teclado O reproduce el mismo hash 2161f8b1... y 1 el f0151439... NOT_RUN honesto: el panel SpriteAtlas (TASK-820, fuera de reserva) no cargo el PNG en esta captura porque el proyecto trae stanley.png.meta.json y no stanley.sprite.json (error nombrado en su propio status, escena intacta); el seguimiento clip->atlas en vivo no aplica en muelle (Sin clip vinculado; cubierto en dominio B05 y en el fixture headless). PipelineK completo no ejecutado por consigna de este lote. Tarea queda In Progress, sin cierre.
+
+---
+
+created: 2027-01-02T11:46:56Z
+
+---
+
+Nota lote carga meta-only TASK-820: el panel SpriteAtlas (TASK-820) pasara a cargar el PNG cuando solo exista .png.meta.json (sin .sprite.json), lo que desbloquea la pata de ventana UI-S12 de este TASK-815 (abrir desde Stanley llega al panel con el PNG cargado). Esta nota no afirma PASS de UI-S12: la evidencia viva y el assessment quedan en TASK-820/TASK-815 tras la verificacion; sin cambio de estado ni cierre.
 
 ---
 <!-- COMMENTS:END -->
