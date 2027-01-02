@@ -1,11 +1,11 @@
 ---
 id: TASK-822
 title: Studio E3-01 | Editar y reproducir un clip con eventos
-status: To Do
+status: In Progress
 assignee:
-  - mcode-goal
+  - '@mcode-goal'
 created_date: '2026-12-31T17:20:29Z'
-updated_date: '2027-01-01T22:23:36Z'
+updated_date: '2027-01-02T03:10:54Z'
 labels:
   - studio-nativo
   - studio-e3-01
@@ -77,6 +77,14 @@ Integración técnica: clip/eventos probados como servicio y en arnés; sin pest
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-822", "obligations": [{"id": "UI-A01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A09", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A15", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-A16", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T03:10:54Z
+
+---
+
+Claim R07 reopen (native window leg, space 3 Animacion) on branch mcode/task-822 (base ffb9fa6=origin/main) in isolated worktree /var/tmp/mcode-822. Reserve: NEW module crates/editor-bevy/src/bin/play-window/studio_spaces/animation.rs (space-3 panel, own state/logic/tests) + minimal bounded registration in studio_ui.rs (mod decl, resource in setup, panel swap at the Animation shell site, input branch/params). Consume-only: editor-model AnimationClip/ClipTransport/diagnostics (frame_durations_ms, ticks, marker_crossings) + SceneDocument clip helpers. Untouched: studio.rs, room_camera.rs, clip/atlas domain (except consumption), sprite_atlas.rs (820 lane), other worktrees. No push. No close: native-studio acceptance (UI-A01..A16) pending; AC6 stays open per its rule while any mandatory row is NOT_RUN.
 
 ---
 <!-- COMMENTS:END -->
