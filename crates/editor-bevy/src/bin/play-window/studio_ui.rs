@@ -6,6 +6,11 @@ use bevy::ecs::system::SystemParam;
 // in `setup` and the bounded `input` branch below).
 #[path = "studio_spaces/sprite_atlas.rs"]
 pub(super) mod sprite_atlas;
+// TASK-822 (E3-01 R07): the Animacion space lives in its own
+// module; this file only registers it (see the panel swap in
+// `setup` and the bounded `input` branch below).
+#[path = "studio_spaces/animation.rs"]
+pub(super) mod animation;
 
 #[derive(Component)]
 pub(super) struct Tool(pub(super) Action);
@@ -270,6 +275,8 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
     commands.insert_resource(ActiveSpace::default());
     // TASK-820: space-2 panel state (its module owns the rest).
     commands.insert_resource(sprite_atlas::State::default());
+    // TASK-822: space-3 panel state (its module owns the rest).
+    commands.insert_resource(animation::State::default());
     let row = || Node {
         width: percent(100),
         column_gap: px(8),
@@ -450,7 +457,9 @@ pub(super) fn setup(mut commands: Commands, fonts: Option<ResMut<Assets<bevy::te
                     // TASK-820: space 2 is its module's panel
                     // (same SpaceShell marker/visibility).
                     sprite_atlas::panel(),
-                    space_shell(StudioSpace::Animation),
+                    // TASK-822: space 3 is its module's panel
+                    // (same SpaceShell marker/visibility).
+                    animation::panel(),
                     space_shell(StudioSpace::Rigging),
                 ],
             ),
@@ -550,7 +559,8 @@ pub(super) struct InputRes<'w> {
     mode: Res<'w, PlayMode>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
-    // TASK-820: ResMut so the sprite panel can upload its canvas.
+    // TASK-820/TASK-822: ResMut so the sprite and animation
+    // panels can upload their canvases/previews.
     images: ResMut<'w, Assets<Image>>,
     // TASK-820: project root for the sprite panel's guarded
     // loads (optional: twin apps without identity fall back to
@@ -563,16 +573,17 @@ pub(super) struct InputRes<'w> {
 // (B0001). An entity carries at most one of the markers.
 // Aliased so the `input` signature stays readable
 // (clippy::type_complexity).
-type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f> = Query<
+type ToolsQuery<'w, 's, 'a, 'b, 'c, 'd, 'e, 'f, 'g> = Query<
     'w,
     's,
     (
         Option<&'a Tool>,
         Option<&'b SpaceTab>,
         Option<&'c sprite_atlas::Button>,
-        Option<&'d mut BorderColor>,
-        &'e Hovered,
-        &'f mut BackgroundColor,
+        Option<&'d animation::Button>,
+        Option<&'e mut BorderColor>,
+        &'f Hovered,
+        &'g mut BackgroundColor,
     ),
 >;
 
@@ -584,7 +595,7 @@ pub(super) fn input(
     mut close: MessageReader<WindowCloseRequested>,
     mut drops: MessageReader<FileDragAndDrop>,
     mut texts: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_>,
+    mut tools: ToolsQuery<'_, '_, '_, '_, '_, '_, '_, '_, '_>,
     mut space: Option<ResMut<ActiveSpace>>,
     panels: Query<&Hovered, With<Chrome>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
@@ -601,6 +612,19 @@ pub(super) fn input(
         &mut Node,
     )>,
     sprite_labels: Query<(&sprite_atlas::Label, &mut Text)>,
+    // TASK-822: space-3 panel params (consumed only by the
+    // bounded Animation branch below; inert elsewhere).
+    mut commands: Commands,
+    anim_state: Option<ResMut<animation::State>>,
+    anim_canvas: Query<(
+        &animation::Canvas,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &mut ImageNode,
+        &mut Node,
+    )>,
+    anim_labels: Query<(&animation::Label, &mut Text)>,
+    anim_hosts: Query<(Entity, &animation::Host, Option<&Children>)>,
 ) {
     let InputRes {
         mut s,
@@ -610,11 +634,20 @@ pub(super) fn input(
         mut images,
         identity,
     } = res;
+    // TASK-822: in Animacion the panel owns typed text (its
+    // exposure/marker/rename fields); `animation::tick`
+    // drains the messages there, so they never reach the
+    // inspector buffer or leak into the next edit.
+    let in_animation = space
+        .as_ref()
+        .is_some_and(|sp| sp.0 == StudioSpace::Animation);
     // TASK-818 (UI-C06): typed inspector text accumulates in
     // the field-edit buffer only. Text arriving outside an
     // edit is drained and discarded, so it can never leak into
     // the next edit (or anywhere else).
-    if s.field_edit.is_some() {
+    if in_animation {
+        // Drained by animation::tick below.
+    } else if s.field_edit.is_some() {
         for event in texts.read() {
             if event.state != bevy::input::ButtonState::Pressed {
                 continue;
@@ -670,7 +703,8 @@ pub(super) fn input(
     let mut clicked = None;
     let mut tab_clicked = None;
     let mut sprite_clicked = None;
-    for (tool, tab, sprite_btn, mut sprite_border, hover, mut color) in &mut tools {
+    let mut anim_clicked = None;
+    for (tool, tab, sprite_btn, anim_btn, mut sprite_border, hover, mut color) in &mut tools {
         if let Some(tab) = tab {
             let tint = if tab.0 == active_space {
                 TEAL
@@ -742,6 +776,30 @@ pub(super) fn input(
             }
             continue;
         }
+        // TASK-822: space-3 panel buttons. Active state
+        // (playing, loop, speed, onion, current frame/clip)
+        // tints teal through the module's own predicate; the
+        // action itself runs in `animation::tick` — never
+        // through `Action` (that enum lives in studio.rs).
+        if let Some(btn) = anim_btn {
+            let active = anim_state
+                .as_ref()
+                .is_some_and(|st| animation::button_active(st, &btn.0));
+            let tint = if hover.0 {
+                Color::srgb(0.18, 0.42, 0.55)
+            } else if active {
+                TEAL
+            } else {
+                BUTTON
+            };
+            if color.0 != tint {
+                color.0 = tint
+            }
+            if hover.0 && click {
+                anim_clicked = Some(btn.0.clone())
+            }
+            continue;
+        }
         let Some(tool) = tool else { continue };
         let tint = if hover.0 {
             Color::srgb(0.18, 0.42, 0.55)
@@ -769,10 +827,15 @@ pub(super) fn input(
             clicked = Some(tool.0.clone())
         }
     }
+    // TASK-822: a panel text edit owns the keyboard exactly
+    // like the inspector field edit (digits type numbers in
+    // exposure/marker fields instead of switching spaces).
+    let anim_editing = anim_state.as_ref().is_some_and(|st| st.is_editing());
     if let Some(space) = space.as_mut()
         && *mode != PlayMode::Playing
         && !help_open
         && !editing
+        && !anim_editing
         && s.gesture.is_none()
     {
         if let Some(tab) = tab_clicked {
@@ -825,7 +888,12 @@ pub(super) fn input(
             None
         }
     });
-    let action = if close.read().count() > 0 || key(KeyCode::Escape) || key(KeyCode::KeyQ) {
+    // TASK-822: while a panel text edit is open, Escape
+    // cancels the edit and typed letters (incl. Q) belong to
+    // the field — neither may quit. Window close still quits.
+    let action = if close.read().count() > 0
+        || (!anim_editing && (key(KeyCode::Escape) || key(KeyCode::KeyQ)))
+    {
         Action::Quit
     } else if key(KeyCode::F1) {
         Action::ToggleHelp
@@ -867,6 +935,25 @@ pub(super) fn input(
             &mut images,
             sprite_canvas,
             sprite_labels,
+        );
+        return;
+    } else if active_space == StudioSpace::Animation {
+        // TASK-822: space 3 is owned by its module (clip
+        // library, transport, exposures, markers). Escena
+        // shortcuts stay inactive here exactly as in the
+        // other shells; Quit/F1/F5 and top-bar clicks already
+        // ran above. Panel clicks/drains live in the module.
+        animation::tick(
+            anim_state,
+            &mut s,
+            &keys,
+            &mut texts,
+            &mut commands,
+            &mut images,
+            anim_canvas,
+            anim_labels,
+            &anim_hosts,
+            anim_clicked,
         );
         return;
     } else if active_space != StudioSpace::Scene {
