@@ -568,6 +568,63 @@ pub(super) struct InputRes<'w> {
     identity: Option<Res<'w, PlayerIdentity>>,
 }
 
+// TASK-820 (space 2) canvas query, aliased for readability
+// (clippy::type_complexity).
+type SpriteCanvasQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static sprite_atlas::Canvas,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static mut ImageNode,
+        &'static mut Node,
+    ),
+>;
+
+// TASK-822 (space 3) canvas query, aliased likewise. Union
+// note: the Animation canvas/label queries
+// carry `Without` filters for the SpriteAtlas markers so
+// Bevy's access analysis sees them as disjoint from the
+// space-2 queries (both write ImageNode/Node resp. Text;
+// B0001 otherwise). `animation::tick` is generic over the
+// filter for exactly this.
+type AnimCanvasQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static animation::Canvas,
+        &'static ComputedNode,
+        &'static UiGlobalTransform,
+        &'static mut ImageNode,
+        &'static mut Node,
+    ),
+    Without<sprite_atlas::Canvas>,
+>;
+
+// TASK-820/TASK-822 union: with both panels registered here,
+// `input`'s bare params summed past Bevy's system-parameter
+// limit (each lane alone fit), so each panel's params ride
+// one bundled SystemParam instead (consumed only by its
+// bounded branch below; inert elsewhere). Future spaces
+// register the same way.
+#[derive(SystemParam)]
+pub(super) struct SpriteRes<'w, 's> {
+    state: Option<ResMut<'w, sprite_atlas::State>>,
+    canvas: SpriteCanvasQuery<'w, 's>,
+    labels: Query<'w, 's, (&'static sprite_atlas::Label, &'static mut Text)>,
+}
+
+#[derive(SystemParam)]
+pub(super) struct AnimRes<'w, 's> {
+    commands: Commands<'w, 's>,
+    state: Option<ResMut<'w, animation::State>>,
+    canvas: AnimCanvasQuery<'w, 's>,
+    labels:
+        Query<'w, 's, (&'static animation::Label, &'static mut Text), Without<sprite_atlas::Label>>,
+    hosts: Query<'w, 's, (Entity, &'static animation::Host, Option<&'static Children>)>,
+}
+
 // One query for tools and space tabs: both mutate
 // `BackgroundColor`, so separate queries would conflict
 // (B0001). An entity carries at most one of the markers.
@@ -601,30 +658,10 @@ pub(super) fn input(
     camera: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     sprites: Query<(&SceneStableId, &Transform, &Sprite, &Anchor, &Visibility)>,
-    // TASK-820: space-2 panel params (consumed only by the
-    // bounded SpriteAtlas branch below; inert elsewhere).
-    sprite_state: Option<ResMut<sprite_atlas::State>>,
-    sprite_canvas: Query<(
-        &sprite_atlas::Canvas,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut ImageNode,
-        &mut Node,
-    )>,
-    sprite_labels: Query<(&sprite_atlas::Label, &mut Text)>,
-    // TASK-822: space-3 panel params (consumed only by the
-    // bounded Animation branch below; inert elsewhere).
-    mut commands: Commands,
-    anim_state: Option<ResMut<animation::State>>,
-    anim_canvas: Query<(
-        &animation::Canvas,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut ImageNode,
-        &mut Node,
-    )>,
-    anim_labels: Query<(&animation::Label, &mut Text)>,
-    anim_hosts: Query<(Entity, &animation::Host, Option<&Children>)>,
+    // TASK-820/TASK-822: bundled panel params (SpriteRes /
+    // AnimRes above; inert outside their branches).
+    sprite_res: SpriteRes<'_, '_>,
+    mut anim_res: AnimRes<'_, '_>,
 ) {
     let InputRes {
         mut s,
@@ -730,7 +767,8 @@ pub(super) fn input(
             let kind = btn.0;
             match kind {
                 sprite_atlas::Kind::Swatch(i) => {
-                    let c = sprite_state
+                    let c = sprite_res
+                        .state
                         .as_ref()
                         .map_or([128, 128, 128, 255], |st| st.palette_color(i));
                     let bg =
@@ -739,7 +777,7 @@ pub(super) fn input(
                         color.0 = bg
                     }
                     if let Some(border) = sprite_border.as_deref_mut() {
-                        let active = sprite_state.as_ref().is_some_and(|st| {
+                        let active = sprite_res.state.as_ref().is_some_and(|st| {
                             st.tool() == sprite_atlas::Tool::Pencil && st.color() == c
                         });
                         let want = if active {
@@ -753,7 +791,7 @@ pub(super) fn input(
                     }
                 }
                 _ => {
-                    let active_tool = sprite_state.as_ref().is_some_and(|st| {
+                    let active_tool = sprite_res.state.as_ref().is_some_and(|st| {
                         (matches!(kind, sprite_atlas::Kind::Pencil)
                             && st.tool() == sprite_atlas::Tool::Pencil)
                             || (matches!(kind, sprite_atlas::Kind::Eraser)
@@ -782,7 +820,8 @@ pub(super) fn input(
         // action itself runs in `animation::tick` — never
         // through `Action` (that enum lives in studio.rs).
         if let Some(btn) = anim_btn {
-            let active = anim_state
+            let active = anim_res
+                .state
                 .as_ref()
                 .is_some_and(|st| animation::button_active(st, &btn.0));
             let tint = if hover.0 {
@@ -830,7 +869,7 @@ pub(super) fn input(
     // TASK-822: a panel text edit owns the keyboard exactly
     // like the inspector field edit (digits type numbers in
     // exposure/marker fields instead of switching spaces).
-    let anim_editing = anim_state.as_ref().is_some_and(|st| st.is_editing());
+    let anim_editing = anim_res.state.as_ref().is_some_and(|st| st.is_editing());
     if let Some(space) = space.as_mut()
         && *mode != PlayMode::Playing
         && !help_open
@@ -924,7 +963,7 @@ pub(super) fn input(
                 .map(|pos| (pos, window.scale_factor()))
         });
         sprite_atlas::tick(
-            sprite_state,
+            sprite_res.state,
             &s,
             &project_dir,
             &keys,
@@ -933,8 +972,8 @@ pub(super) fn input(
             editing,
             sprite_clicked,
             &mut images,
-            sprite_canvas,
-            sprite_labels,
+            sprite_res.canvas,
+            sprite_res.labels,
         );
         return;
     } else if active_space == StudioSpace::Animation {
@@ -944,15 +983,15 @@ pub(super) fn input(
         // other shells; Quit/F1/F5 and top-bar clicks already
         // ran above. Panel clicks/drains live in the module.
         animation::tick(
-            anim_state,
+            anim_res.state,
             &mut s,
             &keys,
             &mut texts,
-            &mut commands,
+            &mut anim_res.commands,
             &mut images,
-            anim_canvas,
-            anim_labels,
-            &anim_hosts,
+            anim_res.canvas,
+            anim_res.labels,
+            &anim_res.hosts,
             anim_clicked,
         );
         return;
