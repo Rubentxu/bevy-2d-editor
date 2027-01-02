@@ -220,7 +220,11 @@ fn tab_button(space: StudioSpace) -> impl Bundle {
 /// Placeholder panel of a non-Scene space: real chrome of the
 /// middle row (it takes the centre when shown), with a short
 /// note that its content arrives with TASK-820…825. Shown and
-/// hidden by `refresh` from `ActiveSpace` only.
+/// hidden by `refresh` from `ActiveSpace` only. Retained for
+/// shell spaces without a module panel (TASK-824 union: the
+/// four shipped spaces now register module panels, so this
+/// helper is currently unused).
+#[allow(dead_code)]
 fn space_shell(space: StudioSpace) -> impl Bundle {
     (
         SpaceShell(space),
@@ -634,24 +638,27 @@ pub(super) struct AnimRes<'w, 's> {
     hosts: Query<'w, 's, (Entity, &'static animation::Host, Option<&'static Children>)>,
 }
 
-// TASK-824 (space 4) panel params, bundled likewise. The
-// label query carries `Without` filters for the space-2/3
-// label markers so Bevy's access analysis sees it as
-// disjoint from both (all three write `Text` mutably;
-// B0001 otherwise). Consumed only by the Rigging arm
-// below; inert elsewhere.
+// TASK-824 (space 4) label query, aliased for readability
+// (clippy::type_complexity). The `Without` filters for the
+// space-2/3 label markers make Bevy's access analysis see
+// it as disjoint from both (all three write `Text`
+// mutably; B0001 otherwise).
+type RigLabelQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static rigging::RigLabel, &'static mut Text),
+    (Without<sprite_atlas::Label>, Without<animation::Label>),
+>;
+
+// TASK-824 (space 4) panel params, bundled likewise.
+// Consumed only by the Rigging arm below; inert elsewhere.
 #[derive(SystemParam)]
 pub(super) struct RigRes<'w, 's> {
     commands: Commands<'w, 's>,
     state: Option<ResMut<'w, rigging::RiggingState>>,
     host: Query<'w, 's, Entity, With<rigging::RigPanelHost>>,
     rows: Query<'w, 's, (Entity, &'static rigging::RigBoneRow)>,
-    labels: Query<
-        'w,
-        's,
-        (&'static rigging::RigLabel, &'static mut Text),
-        (Without<sprite_atlas::Label>, Without<animation::Label>),
-    >,
+    labels: RigLabelQuery<'w, 's>,
 }
 
 // One query for tools and space tabs: both mutate
