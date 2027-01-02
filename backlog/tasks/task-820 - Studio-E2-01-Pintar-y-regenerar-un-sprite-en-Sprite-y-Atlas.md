@@ -1,11 +1,11 @@
 ---
 id: TASK-820
 title: Studio E2-01 | Pintar y regenerar un sprite en Sprite y Atlas
-status: To Do
+status: In Progress
 assignee:
-  - mcode-goal
+  - '@mcode-goal'
 created_date: '2026-12-31T17:20:02Z'
-updated_date: '2027-01-01T22:23:34Z'
+updated_date: '2027-01-02T02:32:49Z'
 labels:
   - studio-nativo
   - studio-e2-01
@@ -94,6 +94,14 @@ Integración técnica: servicio sprite/atlas probado fuera de la ventana distrib
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-820", "obligations": [{"id": "UI-T01", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T02", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T03", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T04", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T05", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T06", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T07", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T08", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T09", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T02:32:49Z
+
+---
+
+Claim R07 reopen (native window leg) on branch mcode/task-820 (base a32c41c=origin/main) in isolated worktree /var/tmp/mcode-820. Reserve: NEW module crates/editor-bevy/src/bin/play-window/studio_spaces/sprite_atlas.rs (space-2 panel, own state/logic/tests) + minimal bounded registration in studio_ui.rs (mod decl, panel swap at the SpriteAtlas shell site, input branch/params). Consume-only: editor-application sprite_cli regenerate/load + editor-model SpriteSession/SpriteOp. Untouched: studio.rs, room_camera.rs, editor-application/editor-model sprite+atlas domain, other lanes (817b studio_ui regions, 822 animation, 824 rigging). No push. No close: native-studio acceptance (UI-T01..T09) pending independent verification.
 
 ---
 <!-- COMMENTS:END -->
