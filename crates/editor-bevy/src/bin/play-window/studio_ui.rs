@@ -1032,7 +1032,7 @@ pub(super) fn input(
         });
         sprite_atlas::tick(
             sprite_res.state,
-            &s,
+            &mut s,
             &project_dir,
             &keys,
             &mouse,

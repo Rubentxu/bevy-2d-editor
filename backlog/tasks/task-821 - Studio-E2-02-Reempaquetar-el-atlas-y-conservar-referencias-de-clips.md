@@ -1,11 +1,11 @@
 ---
 id: TASK-821
 title: Studio E2-02 | Reempaquetar el atlas y conservar referencias de clips
-status: To Do
+status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:20:16Z'
-updated_date: '2027-01-01T22:23:35Z'
+updated_date: '2027-01-02T06:09:00Z'
 labels:
   - studio-nativo
   - studio-e2-02
@@ -80,6 +80,14 @@ Integración técnica: reempaquetado probado como servicio; sin ruta real en ven
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-821", "obligations": [{"id": "UI-T10", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T11", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T12", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T13", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T14", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T15", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T16", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T17", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T18", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T19", "mandatory": true, "requiredSurface": "native-studio"}, {"id": "UI-T20", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T06:09:00Z
+
+---
+
+Claim R07 ventana (2a pasada): worktree /var/tmp/mcode-821 rama mcode/task-821 sobre 5139061 (origin/main). Reserva: sprite_atlas.rs (flujo repack preview/confirm/verify/undo) + 1 token en studio_ui.rs (&mut Studio para mutar doc vivo). Consume atlas_repack E2-02 sin tocarlo. Sin cierre: assessment pendiente.
 
 ---
 <!-- COMMENTS:END -->

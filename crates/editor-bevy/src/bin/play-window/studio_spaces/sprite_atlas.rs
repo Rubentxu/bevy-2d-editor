@@ -29,9 +29,16 @@ use super::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use editor_application::atlas_repack::{
+    RepackPreview, RepackRequest, RepackTransaction, confirm_atlas_repack, preview_atlas_repack,
+    redo_atlas_repack, undo_atlas_repack,
+};
 use editor_application::sprite_cli::{
     SpriteRegenerateRequest, load_sprite_sidecar, regenerate_sprite_frame,
 };
+use editor_model::animation_clip::ANIMATION_CLIPS_KEY;
+use editor_model::atlas::ATLAS_STUDIO_KEY;
+use editor_model::document::SceneDocument;
 use editor_model::sprite::{
     BrushSpec, RgbaPixel, SpriteDocument, SpriteOp, SpriteSession, sprite_revision,
 };
@@ -60,6 +67,12 @@ pub(in super::super) enum Kind {
     Reload,
     ZoomIn,
     ZoomOut,
+    // TASK-821 (E2-02 native leg): guarded atlas repack flow.
+    RepackPreviewBtn,
+    MarginCycle,
+    RepackConfirm,
+    RepackUndo,
+    RepackRedo,
 }
 
 /// The paint canvas: one `ImageNode` over a checker-composited
@@ -79,6 +92,7 @@ pub(in super::super) enum LabelKind {
     Title,
     Info,
     Status,
+    Repack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -138,6 +152,14 @@ pub(in super::super) struct State {
     image: Option<Handle<Image>>,
     status: String,
     has_error: bool,
+    // TASK-821: stored repack preview (CAS tokens inside),
+    // the confirmed transaction for undo/redo, the candidate
+    // margin override (None = document options padding) and
+    // the repack line shown in its own label.
+    repack_preview: Option<RepackPreview>,
+    repack_txn: Option<RepackTransaction>,
+    repack_padding: Option<u32>,
+    repack_line: String,
 }
 
 impl State {
@@ -549,6 +571,294 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
     ))
 }
 
+// ── TASK-821 (E2-02): guarded atlas repack in the native
+// window. The mutation core lives in the integrated service
+// (`editor_application::atlas_repack`): preview is pure and
+// stores its CAS tokens here; confirm re-checks them against
+// the live document, remaps clip frame rects by piece
+// identity and publishes sources+plan+clips as one unit; the
+// returned transaction undoes/redoes that unit whole. Every
+// rejection names its cause and leaves the live atlas, the
+// clips and both files untouched (service contract).
+
+/// Margin candidates cycled by the panel (UI-T15 steps).
+const MARGIN_STEPS: [u32; 5] = [0, 2, 8, 12, 16];
+
+fn repack_finish(state: &mut State, line: String, error: bool) {
+    state.repack_line.clone_from(&line);
+    set_status(state, line, error);
+}
+
+fn candidate_padding(state: &State, doc: &SceneDocument) -> u32 {
+    state
+        .repack_padding
+        .unwrap_or_else(|| doc.atlas_studio().map_or(0, |s| s.options.padding))
+}
+
+fn build_repack_request(
+    doc: &SceneDocument,
+    padding: Option<u32>,
+) -> Result<RepackRequest, String> {
+    let atlas = doc.atlas_studio().ok_or_else(|| {
+        "Este documento no tiene estado de atlas ('atlas_studio' ausente): no hay atlas que reempaquetar; nada se escribio.".to_owned()
+    })?;
+    let mut options = atlas.options.clone();
+    if let Some(p) = padding {
+        options.padding = p;
+    }
+    Ok(RepackRequest {
+        sources: atlas.sources.clone(),
+        options,
+    })
+}
+
+fn repack_preview_summary(preview: &RepackPreview) -> String {
+    let moved = preview.pieces.iter().filter(|p| p.moved).count();
+    let resized = preview.pieces.iter().filter(|p| p.resized).count();
+    let clips = if preview.affected_clips.is_empty() {
+        "ninguno".to_owned()
+    } else {
+        preview
+            .affected_clips
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} ({} fotograma/s)",
+                    c.name,
+                    c.frame_indices.len() + c.removed_frame_indices.len()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let dangling = if preview.unmapped_frames.is_empty() {
+        "sin referencias colgantes".to_owned()
+    } else {
+        format!(
+            "ATENCION: {} fotograma/s quedarian sin pieza ({} primero)",
+            preview.unmapped_frames.len(),
+            preview
+                .unmapped_frames
+                .first()
+                .map_or_else(String::new, |u| format!("{}:{}", u.clip, u.frame_index))
+        )
+    };
+    format!(
+        "Vista previa repack (margen {} px): {} de {} pieza(s) se mueven, {} cambian de tamano - clips afectados: {clips} - {dangling} - ocupacion {:.1}% -> {:.1}% - laminas {} -> {}. Nada escrito todavia.",
+        preview.padding,
+        moved,
+        preview.pieces.len(),
+        resized,
+        preview.old_occupancy * 100.0,
+        preview.new_occupancy * 100.0,
+        preview.old_sheets.len(),
+        preview.new_sheets.len(),
+    )
+}
+
+/// Pure preview over the live document: trial-packs the
+/// candidate (current sources under the candidate margin) and
+/// stores the preview with its CAS tokens. The document and
+/// every file stay untouched; the summary line is what the
+/// author confirms against.
+fn preview_repack(state: &mut State, doc: &SceneDocument) -> Result<String, String> {
+    let request = build_repack_request(doc, state.repack_padding)?;
+    let preview = preview_atlas_repack(doc, request).map_err(|e| {
+        format!("Vista previa de reempaquetado rechazada: {e} - el atlas vigente no cambio.")
+    })?;
+    let line = repack_preview_summary(&preview);
+    state.repack_preview = Some(preview);
+    Ok(line)
+}
+
+/// Every clip frame rect must resolve to a rect of the stored
+/// plan. Returns (resolved frames, clips). A dangling rect is
+/// named with its clip and frame index — never silently ok.
+fn verify_clip_refs(doc: &SceneDocument) -> Result<(usize, usize), String> {
+    let atlas = doc
+        .atlas_studio()
+        .ok_or_else(|| "verificacion: el documento ya no tiene atlas".to_owned())?;
+    let plan = atlas
+        .plan
+        .as_ref()
+        .ok_or_else(|| "verificacion: el atlas no tiene plan empaquetado".to_owned())?;
+    let rects: std::collections::HashSet<(u32, u32, u32, u32)> = plan
+        .frames
+        .iter()
+        .map(|f| {
+            (
+                f.atlas_rect.x,
+                f.atlas_rect.y,
+                f.atlas_rect.w,
+                f.atlas_rect.h,
+            )
+        })
+        .collect();
+    let clips = doc.animation_clips();
+    let mut resolved = 0usize;
+    let mut dangling: Vec<String> = Vec::new();
+    for clip in &clips {
+        for (i, rect) in clip.frames.iter().enumerate() {
+            if rects.contains(&(rect.x, rect.y, rect.w, rect.h)) {
+                resolved += 1;
+            } else {
+                dangling.push(format!("{}:{}", clip.name, i));
+            }
+        }
+    }
+    if dangling.is_empty() {
+        Ok((resolved, clips.len()))
+    } else {
+        Err(format!(
+            "{} fotograma/s de clip no resuelven en el plan: {}",
+            dangling.len(),
+            dangling.join(", ")
+        ))
+    }
+}
+
+fn moved_count(preview: &RepackPreview) -> usize {
+    preview
+        .pieces
+        .iter()
+        .filter(|p| p.moved || p.resized)
+        .count()
+}
+
+/// Confirm the stored preview into `doc` through the service.
+/// On success the transaction is kept for one-action undo /
+/// redo and every clip reference is verified against the new
+/// plan before success is reported.
+fn apply_confirm_repack(state: &mut State, doc: &mut SceneDocument) -> Result<String, String> {
+    let Some(preview) = state.repack_preview.take() else {
+        return Err(
+            "Sin vista previa de reempaquetado: pulsa antes «Reempaquetar: vista previa» (Alt+R). Nada se escribio."
+                .to_owned(),
+        );
+    };
+    let affected = preview.affected_clips.len();
+    let moved = moved_count(&preview);
+    let outcome = confirm_atlas_repack(doc, preview).map_err(|e| {
+        format!(
+            "Confirmacion de reempaquetado rechazada: {e} - el atlas y los clips vigentes no cambiaron; vuelve a previsualizar (Alt+R)."
+        )
+    })?;
+    state.repack_txn = Some(outcome.transaction);
+    match verify_clip_refs(doc) {
+        Ok((frames, clips)) => Ok(format!(
+            "Reempaquetado confirmado: {} pieza(s) reubicada(s), {} clip(s) remapeado(s) - referencias verificadas: {frames} fotograma(s) en {clips} clip(s) resuelven en el nuevo plan (ningun clip roto). Deshacer repack (Alt+Z) revierte atlas y referencias como una accion.",
+            moved, affected
+        )),
+        Err(cause) => Err(format!(
+            "Reempaquetado aplicado pero la verificacion fallo: {cause} - deshaz el repack (Alt+Z) para restaurar el atlas vigente."
+        )),
+    }
+}
+
+fn apply_undo_repack(state: &mut State, doc: &mut SceneDocument) -> Result<String, String> {
+    let Some(txn) = state.repack_txn.as_ref() else {
+        return Err(
+            "Nada que deshacer del reempaquetado: ningun repack confirmado en esta sesion."
+                .to_owned(),
+        );
+    };
+    undo_atlas_repack(doc, txn);
+    match verify_clip_refs(doc) {
+        Ok((frames, clips)) => Ok(format!(
+            "Reempaquetado deshecho como una accion (fuente, pivote, paginas y referencias) - referencias verificadas: {frames} fotograma(s) en {clips} clip(s)."
+        )),
+        Err(cause) => Err(format!(
+            "Reempaquetado deshecho pero la verificacion fallo: {cause}"
+        )),
+    }
+}
+
+fn apply_redo_repack(state: &mut State, doc: &mut SceneDocument) -> Result<String, String> {
+    let Some(txn) = state.repack_txn.as_ref() else {
+        return Err(
+            "Nada que rehacer del reempaquetado: ningun repack confirmado en esta sesion."
+                .to_owned(),
+        );
+    };
+    redo_atlas_repack(doc, txn);
+    match verify_clip_refs(doc) {
+        Ok((frames, clips)) => Ok(format!(
+            "Reempaquetado rehecho (mismos rectangulos y referencias) - referencias verificadas: {frames} fotograma(s) en {clips} clip(s)."
+        )),
+        Err(cause) => Err(format!(
+            "Reempaquetado rehecho pero la verificacion fallo: {cause}"
+        )),
+    }
+}
+
+/// Cycle the candidate margin (UI-T15 steps). A stored preview
+/// was computed under the previous margin, so it is discarded:
+/// confirming always requires a fresh preview of what applies.
+fn cycle_padding(state: &mut State, doc: &SceneDocument) -> String {
+    let current = candidate_padding(state, doc);
+    let next = match MARGIN_STEPS.iter().position(|&p| p == current) {
+        Some(i) => MARGIN_STEPS[(i + 1) % MARGIN_STEPS.len()],
+        None => MARGIN_STEPS[0],
+    };
+    state.repack_padding = Some(next);
+    state.repack_preview = None;
+    format!(
+        "Margen candidato: {next} px por lado (vista previa anterior descartada; previsualiza de nuevo con Alt+R)."
+    )
+}
+
+/// Mirror the two document keys a repack rewrites into the
+/// Studio JSON projection (the save/draft source of truth),
+/// exactly as stored in the document — no re-serialization, so
+/// nothing the service did not touch can drift — then mark
+/// dirty and autosave the interruption draft, like the
+/// animation lane does after a clip edit.
+fn mirror_repack_keys(studio: &mut Studio) {
+    for key in [ATLAS_STUDIO_KEY, ANIMATION_CLIPS_KEY] {
+        match studio.doc.extension_data.get(key).cloned() {
+            Some(value) => {
+                if let Some(root) = studio.json.as_object_mut() {
+                    root.insert(key.to_owned(), value);
+                }
+            }
+            None => {
+                if let Some(root) = studio.json.as_object_mut() {
+                    root.remove(key);
+                }
+            }
+        }
+    }
+    studio.refresh_dirty();
+    studio.autosave_draft();
+}
+
+fn confirm_repack(state: &mut State, studio: &mut Studio) -> Result<String, String> {
+    let result = apply_confirm_repack(state, &mut studio.doc);
+    // A stored transaction means the document moved even if
+    // post-verification failed: keep the JSON projection in
+    // sync so no later save can resurrect the old atlas.
+    if state.repack_txn.is_some() {
+        mirror_repack_keys(studio);
+    }
+    result
+}
+
+fn undo_repack(state: &mut State, studio: &mut Studio) -> Result<String, String> {
+    let result = apply_undo_repack(state, &mut studio.doc);
+    if result.is_ok() {
+        mirror_repack_keys(studio);
+    }
+    result
+}
+
+fn redo_repack(state: &mut State, studio: &mut Studio) -> Result<String, String> {
+    let result = apply_redo_repack(state, &mut studio.doc);
+    if result.is_ok() {
+        mirror_repack_keys(studio);
+    }
+    result
+}
+
 fn short(s: &str) -> &str {
     &s[..s.len().min(10)]
 }
@@ -725,8 +1035,31 @@ pub(super) fn panel() -> impl Bundle {
                     sprite_button(Kind::ZoomIn, "Zoom +"),
                 ],
             ),
+            (
+                button_row(),
+                children![
+                    sprite_button(Kind::RepackPreviewBtn, "Reempaquetar: vista previa (Alt+R)"),
+                    sprite_button(Kind::MarginCycle, "Margen: ciclar (M)"),
+                    sprite_button(Kind::RepackConfirm, "Confirmar repack (Alt+C)"),
+                ],
+            ),
+            (
+                button_row(),
+                children![
+                    sprite_button(Kind::RepackUndo, "Deshacer repack (Alt+Z)"),
+                    sprite_button(Kind::RepackRedo, "Rehacer repack (Alt+Y)"),
+                ],
+            ),
+            (
+                Label(LabelKind::Repack),
+                Node {
+                    width: percent(100),
+                    ..default()
+                },
+                super::text("", 12., super::INK)
+            ),
             super::text(
-                "Arrastrar: pintar (soltar fuera cancela) - Flechas: cursor - P pintar - E borrar - [ ] capa - , . fotograma - V ojo - Ctrl+Z/Y deshacer/rehacer sprite - 5..0 paleta - 1 vuelve a Escena",
+                "Arrastrar: pintar (soltar fuera cancela) - Flechas: cursor - P pintar - E borrar - [ ] capa - , . fotograma - V ojo - Ctrl+Z/Y deshacer/rehacer sprite - 5..0 paleta - Repack: Alt+R vista previa, M margen, Alt+C confirmar, Alt+Z/Y deshacer/rehacer repack - 1 vuelve a Escena",
                 12.,
                 super::HINT
             ),
@@ -755,7 +1088,7 @@ pub(super) fn panel() -> impl Bundle {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tick(
     mut state: Option<ResMut<State>>,
-    studio: &super::super::Studio,
+    studio: &mut super::super::Studio,
     project_dir: &Path,
     keys: &ButtonInput<KeyCode>,
     mouse: &ButtonInput<MouseButton>,
@@ -863,6 +1196,29 @@ pub(super) fn tick(
         Some(Kind::ZoomOut) => {
             state.zoom_idx = state.zoom_idx.saturating_sub(1);
         }
+        // TASK-821: doc-level repack (never touches the sprite
+        // session/files). Confirm/undo/redo mutate the live
+        // document through the service and mirror both keys.
+        Some(Kind::RepackPreviewBtn) => match preview_repack(state, &studio.doc) {
+            Ok(line) => repack_finish(state, line, false),
+            Err(e) => repack_finish(state, e, true),
+        },
+        Some(Kind::MarginCycle) => {
+            let line = cycle_padding(state, &studio.doc);
+            repack_finish(state, line, false);
+        }
+        Some(Kind::RepackConfirm) => match confirm_repack(state, studio) {
+            Ok(line) => repack_finish(state, line, false),
+            Err(e) => repack_finish(state, e, true),
+        },
+        Some(Kind::RepackUndo) => match undo_repack(state, studio) {
+            Ok(line) => repack_finish(state, line, false),
+            Err(e) => repack_finish(state, e, true),
+        },
+        Some(Kind::RepackRedo) => match redo_repack(state, studio) {
+            Ok(line) => repack_finish(state, line, false),
+            Err(e) => repack_finish(state, e, true),
+        },
         _ => {}
     }
     // Reload may have dropped the session (broken source): the
@@ -870,6 +1226,36 @@ pub(super) fn tick(
     let has_session = state.session.is_some();
     if has_session {
         clamp_frame_layer(state);
+    }
+
+    // ── Repack keyboard (doc-level: works without a sprite
+    // session; Alt+R must not also fire the sprite R below) ──
+    if !editing {
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        if alt && keys.just_pressed(KeyCode::KeyR) {
+            match preview_repack(state, &studio.doc) {
+                Ok(line) => repack_finish(state, line, false),
+                Err(e) => repack_finish(state, e, true),
+            }
+        } else if alt && keys.just_pressed(KeyCode::KeyC) {
+            match confirm_repack(state, studio) {
+                Ok(line) => repack_finish(state, line, false),
+                Err(e) => repack_finish(state, e, true),
+            }
+        } else if alt && keys.just_pressed(KeyCode::KeyZ) {
+            match undo_repack(state, studio) {
+                Ok(line) => repack_finish(state, line, false),
+                Err(e) => repack_finish(state, e, true),
+            }
+        } else if alt && keys.just_pressed(KeyCode::KeyY) {
+            match redo_repack(state, studio) {
+                Ok(line) => repack_finish(state, line, false),
+                Err(e) => repack_finish(state, e, true),
+            }
+        } else if keys.just_pressed(KeyCode::KeyM) {
+            let line = cycle_padding(state, &studio.doc);
+            repack_finish(state, line, false);
+        }
     }
 
     // ── Keyboard painting (field edits own the keyboard) ──
@@ -881,6 +1267,7 @@ pub(super) fn tick(
             KeyCode::SuperRight,
         ]);
         let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
         let (w, h) = {
             let doc = &state.session.as_ref().unwrap().doc;
             (doc.width as i32, doc.height as i32)
@@ -973,7 +1360,7 @@ pub(super) fn tick(
             state.zoom_idx = (state.zoom_idx + 1).min(ZOOM_STEPS.len() - 1);
         } else if keys.just_pressed(KeyCode::Minus) {
             state.zoom_idx = state.zoom_idx.saturating_sub(1);
-        } else if keys.just_pressed(KeyCode::KeyR) {
+        } else if keys.just_pressed(KeyCode::KeyR) && !alt {
             match regenerate(state, project_dir) {
                 Ok(line) => set_status(state, line, false),
                 Err(e) => set_status(state, e, true),
@@ -1274,11 +1661,17 @@ fn tick_labels(state: &State, labels: &mut Query<(&Label, &mut Text)>) {
     } else {
         state.status.clone()
     };
+    let repack = if state.repack_line.is_empty() {
+        "Reempaquetado (E2-02): Alt+R previsualiza sin escribir - M cicla el margen candidato (defecto: el del documento) - Alt+C confirma y verifica las referencias de clips.".to_owned()
+    } else {
+        state.repack_line.clone()
+    };
     for (kind, mut text) in labels.iter_mut() {
         let value = match kind.0 {
             LabelKind::Title => &title,
             LabelKind::Info => &info,
             LabelKind::Status => &status,
+            LabelKind::Repack => &repack,
         };
         if text.0 != *value {
             text.0.clone_from(value);
@@ -1598,6 +1991,164 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    // ── TASK-821 repack tests (doc-level core) ─────────────
+
+    /// Two-piece atlas (hand/foot) with one clip `correr`
+    /// referencing both plan rects — the E2-02 service fixture
+    /// shape, rebuilt here so the panel core is tested against
+    /// the real service without Bevy.
+    fn repack_doc() -> SceneDocument {
+        use editor_model::animation_clip::{AnimationClip, AnimationMarker};
+        use editor_model::atlas::{AtlasSource, AtlasStudioState, PackOptions, pack_atlas};
+        use editor_model::composition::{Pivot, Size};
+        use editor_model::document::Vec2;
+        use editor_model::ids::StableId;
+        let hand = AtlasSource {
+            id: StableId::new("hand".to_string()),
+            source_size: Size::new(160.0, 128.0),
+            trim_offset: Vec2 { x: 8.0, y: 10.0 },
+            trim_size: Size::new(120.0, 90.0),
+            pivot: Pivot::new(80.0 / 160.0, 110.0 / 128.0),
+            content_hash: "hash-hand-v1".to_string(),
+            provenance: None,
+        };
+        let foot = AtlasSource {
+            id: StableId::new("foot".to_string()),
+            source_size: Size::new(160.0, 128.0),
+            trim_offset: Vec2 { x: 20.0, y: 30.0 },
+            trim_size: Size::new(100.0, 80.0),
+            pivot: Pivot::new(80.0 / 160.0, 110.0 / 128.0),
+            content_hash: "hash-foot-v1".to_string(),
+            provenance: None,
+        };
+        let options = PackOptions {
+            max_width: 512,
+            max_height: 512,
+            padding: 2,
+            ..PackOptions::default()
+        };
+        let plan = pack_atlas(&[hand.clone(), foot.clone()], &options).unwrap();
+        let mut doc = SceneDocument::default();
+        doc.set_atlas_studio(Some(AtlasStudioState {
+            sources: vec![hand, foot],
+            options,
+            plan: Some(plan.clone()),
+            texture_set: None,
+        }));
+        doc.set_animation_clips(vec![AnimationClip {
+            name: "correr".to_string(),
+            atlas: "hero-sheet.png".to_string(),
+            frames: plan.frames.iter().map(|f| f.atlas_rect).collect(),
+            frame_duration_ms: 50,
+            loop_: true,
+            markers: vec![AnimationMarker {
+                name: "paso".to_string(),
+                elapsed_ms: 0,
+            }],
+            frame_durations_ms: Vec::new(),
+        }]);
+        doc
+    }
+
+    fn doc_hashes(doc: &SceneDocument) -> (String, String) {
+        use editor_application::atlas_repack::{atlas_state_revision, clips_revision};
+        (
+            atlas_state_revision(&doc.atlas_studio()),
+            clips_revision(&doc.animation_clips()),
+        )
+    }
+
+    #[test]
+    fn repack_preview_pure_confirm_preserves_refs_and_undo_redo() {
+        let mut doc = repack_doc();
+        let hashes_before = doc_hashes(&doc);
+        let bytes_before = serde_json::to_vec(&doc).unwrap();
+        let mut st = State {
+            repack_padding: Some(8),
+            ..Default::default()
+        };
+        // Preview: pure — document bytes and both hashes intact.
+        let line = preview_repack(&mut st, &doc).expect("preview");
+        assert!(line.contains("Vista previa repack"), "{line}");
+        assert!(line.contains("correr"), "{line}");
+        assert!(line.contains("Nada escrito"), "{line}");
+        assert_eq!(doc_hashes(&doc), hashes_before);
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), bytes_before);
+        assert!(st.repack_preview.is_some());
+        // Confirm: clip identity/times/events preserved, rects
+        // remapped to the new plan and every ref resolves.
+        let line = apply_confirm_repack(&mut st, &mut doc).expect("confirm");
+        assert!(line.contains("ningun clip roto"), "{line}");
+        let clip = doc.animation_clip("correr").expect("clip survives");
+        assert_eq!(clip.frame_duration_ms, 50);
+        assert_eq!(clip.markers.len(), 1);
+        assert_eq!(clip.markers[0].name, "paso");
+        assert!(clip.loop_);
+        assert_eq!(verify_clip_refs(&doc), Ok((2, 1)));
+        let hashes_after = doc_hashes(&doc);
+        // Sources are the same list; the state hash moved only
+        // because options (padding) and plan were republished.
+        assert_eq!(
+            doc.atlas_studio().unwrap().sources,
+            repack_doc().atlas_studio().unwrap().sources,
+            "sources unchanged"
+        );
+        assert_eq!(doc.atlas_studio().unwrap().options.padding, 8);
+        // One undo restores the exact prior document; redo the
+        // confirmed one (UI-T20 at panel level).
+        apply_undo_repack(&mut st, &mut doc).expect("undo repack");
+        assert_eq!(doc_hashes(&doc), hashes_before);
+        assert_eq!(serde_json::to_vec(&doc).unwrap(), bytes_before);
+        apply_redo_repack(&mut st, &mut doc).expect("redo repack");
+        assert_eq!(doc_hashes(&doc), hashes_after);
+        assert_eq!(verify_clip_refs(&doc), Ok((2, 1)));
+    }
+
+    #[test]
+    fn repack_negative_dangling_clip_and_missing_atlas() {
+        // Clip edited between preview and confirm (AC4): the
+        // rejection names the clip and the document — including
+        // the other client's edit — is left exactly as it was.
+        let mut doc = repack_doc();
+        let atlas_before = doc_hashes(&doc).0;
+        let mut st = State::default();
+        preview_repack(&mut st, &doc).expect("preview");
+        let mut clips = doc.animation_clips();
+        clips[0].frame_duration_ms = 99;
+        doc.set_animation_clips(clips.clone());
+        let err = apply_confirm_repack(&mut st, &mut doc).unwrap_err();
+        assert!(err.contains("correr"), "{err}");
+        assert_eq!(
+            doc.animation_clips(),
+            clips,
+            "foreign edit kept, repack not applied"
+        );
+        assert_eq!(doc_hashes(&doc).0, atlas_before);
+        // No atlas at all: preview refuses naming the cause.
+        let bare = SceneDocument::default();
+        let err = preview_repack(&mut State::default(), &bare).unwrap_err();
+        assert!(err.contains("atlas_studio"), "{err}");
+        // Confirm without preview refuses without writing.
+        let mut doc2 = repack_doc();
+        let before = doc_hashes(&doc2);
+        let err = apply_confirm_repack(&mut State::default(), &mut doc2).unwrap_err();
+        assert!(err.contains("Sin vista previa"), "{err}");
+        assert_eq!(doc_hashes(&doc2), before);
+        // A hand-broken reference is caught by verification,
+        // naming clip and frame (never a silent PASS).
+        let mut broken = repack_doc();
+        let mut clips = broken.animation_clips();
+        clips[0].frames[1] = editor_model::animation_clip::AtlasRect {
+            x: 999,
+            y: 999,
+            w: 10,
+            h: 10,
+        };
+        broken.set_animation_clips(clips);
+        let err = verify_clip_refs(&broken).unwrap_err();
+        assert!(err.contains("correr:1"), "{err}");
+    }
+
     // ── Headless App twin (real input/refresh/apply systems) ──
     // The mouse-drag pixel mapping needs layout sizes the twin
     // does not compute; its legs are the pure pointer/segment
@@ -1619,9 +2170,15 @@ mod tests {
                 {"type_id": "editor.Sprite2D", "values": {"asset": asset, "color": {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}, "anchor": "Center"}},
             ]})
         };
+        // TASK-821: give the twin scene a real atlas + clip so
+        // the repack leg drives the same shape as the service
+        // fixture (hand/foot pieces, clip `correr`).
+        let atlas_doc = repack_doc();
         let scene = json!({
             "version": "0.1", "scene_id": "room", "name": "Room",
-            "entities": [actor("p", "Player", "hero.png"), actor("d", "Decoy", "")]
+            "entities": [actor("p", "Player", "hero.png"), actor("d", "Decoy", "")],
+            "atlas_studio": atlas_doc.extension_data[ATLAS_STUDIO_KEY].clone(),
+            "animation_clips": atlas_doc.extension_data[ANIMATION_CLIPS_KEY].clone(),
         });
         let path = dir.join("scenes/room.scene.json");
         fs::write(&path, scene.to_string()).unwrap();
@@ -1710,12 +2267,13 @@ mod tests {
         let (dir, scene) = twin_project();
         let mut app = twin_app(&scene);
         app.update();
-        // Static panel chrome exists from setup: one canvas, 19
-        // buttons (5 nav + pencil/eraser/6 swatches/undo/redo + 4).
+        // Static panel chrome exists from setup: one canvas, 24
+        // buttons (5 nav + pencil/eraser/6 swatches/undo/redo + 4
+        // + 5 repack TASK-821).
         {
             let world = app.world_mut();
             assert_eq!(world.query::<&Canvas>().iter(world).count(), 1);
-            assert_eq!(world.query::<&Button>().iter(world).count(), 19);
+            assert_eq!(world.query::<&Button>().iter(world).count(), 24);
             assert!(app.world().get_resource::<State>().is_some());
         }
         // Select entity "p" through its tree row, then Digit2.
@@ -1775,6 +2333,141 @@ mod tests {
             &[0x89, b'P', b'N', b'G'],
             "single-frame PNG regenerated in place"
         );
+        // TASK-821 repack leg through the real buttons: preview
+        // is pure (scene file byte-identical, doc hashes kept),
+        // a foreign clip edit between preview and confirm is
+        // rejected naming the clip, and a clean confirm remaps
+        // refs, verifies them and mirrors both JSON keys;
+        // undo/redo move the whole unit back and forth.
+        {
+            use editor_application::atlas_repack::atlas_state_revision;
+            let atlas_hash = |app: &App| {
+                let doc = &app.world().resource::<super::super::super::Studio>().doc;
+                atlas_state_revision(&doc.atlas_studio())
+            };
+            let clips_of = |app: &App| {
+                app.world()
+                    .resource::<super::super::super::Studio>()
+                    .doc
+                    .animation_clips()
+            };
+            let file_before = fs::read(&scene).unwrap();
+            let atlas_before = atlas_hash(&app);
+            let clips_before = clips_of(&app);
+            assert_eq!(clips_before.len(), 1, "twin clip loaded");
+            let preview_btn = find_button(&mut app, Kind::RepackPreviewBtn);
+            click_entity(&mut app, preview_btn);
+            app.update();
+            {
+                let st = app.world().resource::<State>();
+                assert!(
+                    st.status.contains("Vista previa repack"),
+                    "status: {}",
+                    st.status
+                );
+                assert!(!st.has_error);
+                assert!(st.repack_preview.is_some());
+            }
+            assert_eq!(
+                fs::read(&scene).unwrap(),
+                file_before,
+                "preview writes nothing"
+            );
+            assert_eq!(atlas_hash(&app), atlas_before);
+            // Margin cycle discards the stored preview.
+            let margin_btn = find_button(&mut app, Kind::MarginCycle);
+            click_entity(&mut app, margin_btn);
+            app.update();
+            {
+                let st = app.world().resource::<State>();
+                assert!(
+                    st.status.contains("Margen candidato: 8 px"),
+                    "status: {}",
+                    st.status
+                );
+                assert!(st.repack_preview.is_none());
+            }
+            let preview_btn = find_button(&mut app, Kind::RepackPreviewBtn);
+            click_entity(&mut app, preview_btn);
+            app.update();
+            // Foreign edit between preview and confirm: the
+            // rejection names correr and applies nothing.
+            {
+                let mut studio = app
+                    .world_mut()
+                    .get_resource_mut::<super::super::super::Studio>()
+                    .unwrap();
+                let mut clips = studio.doc.animation_clips();
+                clips[0].frame_duration_ms = 99;
+                studio.doc.set_animation_clips(clips);
+            }
+            let confirm_btn = find_button(&mut app, Kind::RepackConfirm);
+            click_entity(&mut app, confirm_btn);
+            app.update();
+            {
+                let st = app.world().resource::<State>();
+                assert!(st.has_error, "status: {}", st.status);
+                assert!(st.status.contains("correr"), "status: {}", st.status);
+            }
+            assert_eq!(
+                atlas_hash(&app),
+                atlas_before,
+                "rejected confirm kept the plan"
+            );
+            assert_eq!(
+                clips_of(&app)[0].frame_duration_ms,
+                99,
+                "foreign edit intact"
+            );
+            // Restore the clip, preview again, confirm for real.
+            {
+                let mut studio = app
+                    .world_mut()
+                    .get_resource_mut::<super::super::super::Studio>()
+                    .unwrap();
+                let mut clips = studio.doc.animation_clips();
+                clips[0].frame_duration_ms = 50;
+                studio.doc.set_animation_clips(clips);
+            }
+            let preview_btn = find_button(&mut app, Kind::RepackPreviewBtn);
+            click_entity(&mut app, preview_btn);
+            app.update();
+            let confirm_btn = find_button(&mut app, Kind::RepackConfirm);
+            click_entity(&mut app, confirm_btn);
+            app.update();
+            {
+                let st = app.world().resource::<State>();
+                assert!(!st.has_error, "status: {}", st.status);
+                assert!(
+                    st.status.contains("ningun clip roto"),
+                    "status: {}",
+                    st.status
+                );
+            }
+            let confirmed_clips = clips_of(&app);
+            {
+                let studio = app.world().resource::<super::super::super::Studio>();
+                assert_eq!(verify_clip_refs(&studio.doc), Ok((2, 1)));
+                assert_eq!(
+                    studio.json[ANIMATION_CLIPS_KEY],
+                    serde_json::to_value(&confirmed_clips).unwrap()
+                );
+                assert_eq!(
+                    studio.json[ATLAS_STUDIO_KEY],
+                    studio.doc.extension_data[ATLAS_STUDIO_KEY]
+                );
+            }
+            // Undo restores the pre-repack clips exactly; redo
+            // replays the confirmed state.
+            let undo_btn = find_button(&mut app, Kind::RepackUndo);
+            click_entity(&mut app, undo_btn);
+            app.update();
+            assert_eq!(clips_of(&app), clips_before);
+            let redo_btn = find_button(&mut app, Kind::RepackRedo);
+            click_entity(&mut app, redo_btn);
+            app.update();
+            assert_eq!(clips_of(&app), confirmed_clips);
+        }
         // Negative leg: corrupt the source, Reload names the path,
         // the scene JSON on disk is byte-identical (AC3).
         let scene_before = fs::read(&scene).unwrap();
