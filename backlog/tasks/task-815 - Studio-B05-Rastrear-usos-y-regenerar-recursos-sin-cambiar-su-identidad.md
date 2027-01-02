@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:18:44Z'
-updated_date: '2027-01-01T22:23:31Z'
+updated_date: '2027-01-02T02:29:44Z'
 labels:
   - studio-nativo
   - studio-b05
@@ -66,6 +66,14 @@ Integración técnica: servicio de recursos/identidad probado sin ventana; no ac
 ```delivery-obligations
 {"schemaVersion": 1, "taskId": "TASK-815", "obligations": [{"id": "UI-S12", "mandatory": true, "requiredSurface": "native-studio"}]}
 ```
+
+---
+
+created: 2027-01-02T02:29:44Z
+
+---
+
+Claim lote R07 UI-S12: implementador en worktree /var/tmp/mcode-815 rama mcode/task-815 base origin/main a32c41c. Reserva B05: crates/editor-application/src/reimport.rs (rastreo de usos referencia->recurso, apertura Sprite/Atlas desde el uso, regeneracion sin cambio de identidad, negativos con referencia colgante) + tests focales. NO tocar studio_ui.rs/studio.rs salvo consumo minimo, ni atlas/sprite de produccion (lane 820 en paralelo). Sin cierre (assessment pendiente); pata de ventana native-studio queda obligacion pendiente declarada, nunca PASS. Builds bld, CARGO_TARGET_DIR=$PWD/target, TMPDIR=/var/tmp/mcode-815-tmpdir.
 
 ---
 <!-- COMMENTS:END -->
