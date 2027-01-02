@@ -169,7 +169,7 @@ impl State {
 // ── Pure helpers (headlessly testable; no Bevy world needed) ──
 
 /// Map a canvas-local point (Bevy UI space: origin at the node
-/// center, corners at ±0.5·size, physical pixels — the same
+/// center, corners at ±0.5-size, physical pixels — the same
 /// convention the UI picking backend hit-tests with) to a source
 /// pixel. `None` outside the canvas, so a release outside never
 /// commits (stroke cancel) and a press outside never starts one.
@@ -373,7 +373,7 @@ fn png_out_for(sidecar: &Path, asset_png: &Path, frames: usize, export_frame: us
 }
 
 /// Largest zoom step fitting the panel's canvas box (and at
-/// least 1× for oversized canvases).
+/// least 1x for oversized canvases).
 fn fit_zoom_idx(w: u32, h: u32) -> usize {
     ZOOM_STEPS
         .iter()
@@ -415,13 +415,13 @@ fn sync_load(
         if entity_id.is_some() {
             set_status(
                 state,
-                "La entidad seleccionada no tiene recurso sprite (asset vacío): elige otra entidad con imagen.",
+                "La entidad seleccionada no tiene recurso sprite (asset vacio): elige otra entidad con imagen.",
                 true,
             );
         } else {
             set_status(
                 state,
-                "Sin selección: elige una entidad con sprite en Escena (tecla 1) y vuelve aquí.",
+                "Sin seleccion: elige una entidad con sprite en Escena (tecla 1) y vuelve aqui.",
                 false,
             );
         }
@@ -448,14 +448,14 @@ fn sync_load(
             state.uploaded_size = (0, 0);
             state.session = Some(SpriteSession::new(doc));
             let suffix = if state.derived_only {
-                " · derivado de hoja (sin capas autorales)"
+                " - derivado de hoja (sin capas autorales)"
             } else {
                 ""
             };
             set_status(
                 state,
                 format!(
-                    "Fuente cargada: {} · {}×{}{suffix}. Pinta y pulsa Regenerar PNG.",
+                    "Fuente cargada: {} - {}x{}{suffix}. Pinta y pulsa Regenerar PNG.",
                     sidecar.display(),
                     state.session.as_ref().unwrap().doc.width,
                     state.session.as_ref().unwrap().doc.height,
@@ -468,7 +468,7 @@ fn sync_load(
             set_status(
                 state,
                 format!(
-                    "{}: {} — el último PNG válido queda intacto; la escena no se modifica.",
+                    "{}: {} — el ultimo PNG valido queda intacto; la escena no se modifica.",
                     if missing {
                         format!("Fuente sprite no encontrada en {}", sidecar.display())
                     } else {
@@ -511,7 +511,7 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
         expected_revision: Some(&state.base_revision),
         png_out: &png_out,
     })
-    .map_err(|e| format!("Regenerar falló: {e} — PNG y fuente quedan sin cambios."))?;
+    .map_err(|e| format!("Regenerar fallo: {e} — PNG y fuente quedan sin cambios."))?;
     // Reload from the verified read-back so panel, sidecar and
     // PNG describe exactly the same document (AC2 reopen leg).
     match load_sprite_sidecar(&state.sidecar) {
@@ -530,19 +530,19 @@ fn regenerate(state: &mut State, project_dir: &Path) -> Result<String, String> {
     state.stroke_last = None;
     state.dirty_display = true;
     Ok(format!(
-        "Regenerado: {} · fotograma {} · {} op(s) · revisión {}… · píxeles {}…{}{}",
+        "Regenerado: {} - fotograma {} - {} op(s) - revision {}... - pixeles {}...{}{}",
         outcome.png_path.display(),
         outcome.export_frame + 1,
         outcome.ops_applied,
         short(&outcome.revision_after),
         short(&outcome.pixels_hash),
         if outcome.derived_only {
-            " · fuente derivada (no autoral multicapa)"
+            " - fuente derivada (no autoral multicapa)"
         } else {
             ""
         },
         if ops.is_empty() {
-            " · sin cambios pendientes"
+            " - sin cambios pendientes"
         } else {
             ""
         },
@@ -748,7 +748,7 @@ pub(super) fn panel() -> impl Bundle {
 
 /// Per-frame space-2 logic, called from the bounded
 /// `studio_ui::input` branch while `SpriteAtlas` is active
-/// (and never in Escena, Animación or Rigging). Owns no
+/// (and never in Escena, Animacion or Rigging). Owns no
 /// `Action`: every effect lands in `State`, the canvas image
 /// or — only on Regenerate/Reload — the project files through
 /// the guarded sprite service.
