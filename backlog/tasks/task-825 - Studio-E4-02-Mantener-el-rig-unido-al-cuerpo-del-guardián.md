@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - mcode-goal
 created_date: '2026-12-31T17:21:14Z'
-updated_date: '2027-01-02T06:10:03Z'
+updated_date: '2027-01-02T06:39:35Z'
 labels:
   - studio-nativo
   - studio-e4-02
@@ -101,6 +101,24 @@ created: 2027-01-02T06:10:03Z
 ---
 
 Reapertura R07 (ventana): claim en rama mcode/task-825 (base 5139061=origin/main, espacio 4 Rigging TASK-824 integrado) en worktree aislado /var/tmp/mcode-825. Reserva: crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (panel Piel/Huesos UI-R16/R17 sobre representacion viva via rig_runtime/RigPreviewState consumido, sin tocar dominio rig). studio_ui.rs preferible cero diff. Prohibidos: sprite_atlas.rs, animation.rs, studio.rs, room_camera.rs. Sin cierre (assessment pendiente).
+
+---
+
+created: 2027-01-02T06:39:35Z
+
+---
+
+Evidencia ventana R07 (TASK-825, sin cierre; assessment pendiente por UI-R16/R17). Rama mcode/task-825 sobre 5139061 (origin/main): claim 3016874, impl 45658c5. Unico archivo: crates/editor-bevy/src/bin/play-window/studio_spaces/rigging.rs (999+/22-). studio_ui.rs cero diff.
+
+Que cambia: SyncRigLive (Command diferido) consume sync_rig_studio/RigPreviewState integrados (sin tocar rig_runtime/dominio) y materializa jerarquia+piezas+malla con la piel parentada bajo RigRoot siguiendo al cuerpo; marcadores amarillos de hueso parentados por hueso (RigLiveMarkers). Boton Piel (UI-R16): oculta piezas+malla y conserva puntos editables visibles; es estado de vista (piel_oculta), no toca documento/revision/piel activa. Bandeja de pieles: RigOp::SetActiveSkin por la via RigService+confirm_commands (documento, envelope JSON y reskin de la representacion coherentes; persiste tras guardar/reabrir, probado). Boton Huesos (UI-R17): oculta marcadores; con huesos ocultos rotar/trasladar/restaurar/flexion IK se bloquean con error legible y documento intacto (sin edicion invisible); seleccionar hueso en lista o con flechas los vuelve a mostrar. Shell acotado a 230px y raiz presentada -140y (solo presentacion) para ver el cuerpo bajo el panel posando. Sin rig: botones erroran Sin rig, cero spawns, JSON intacto.
+
+Verificacion (bld rust, CARGO_TARGET_DIR=/var/tmp/mcode-825/target, TMPDIR=/var/tmp/mcode-825-tmpdir, alsa-shim generado en target): cargo test -p editor-bevy --bin play-window rigging 11/11 (6 previos TASK-824 + 5 nuevos: piel_toggle_hides_skin_keeps_points_and_document, skin_tray_switches_skin_doc_envelope_live_and_saved, huesos_gesture_blocks_invisible_edit_and_list_select_reshows, no_rig_piel_huesos_negative_errors_and_spawns_nothing, live_skin_follows_posed_body_in_representation); binario completo 132/132; task825_rig_attached 6/6; rustfmt --edition 2024 limpio en el archivo; clippy-ratchet native OK 1634 warnings/416 pares baseline, new=0 increased=0 (corregido un doc_lazy_continuation propio). Sin PipelineK completo por encargo.
+
+Ventana real podman localhost/mcode-live Xvfb :99 1280x800 (drive825.sh en tmpdir, binario dev del worktree, fixture guardian con attachments Region y 2 pieles generado solo para la captura, HOME fresco): secuencia completa con hashes distintos por paso en /var/tmp/mcode-825-tmpdir/capturas/r825full-*.png (inicial f2be71e4, rigging e65ff6c3, chest 6241e1ba, posado 52668cf8, piel-oculta 94719c28, piel-visible c3868537, huesos-ocultos de3a7eb5, edicion-bloqueada 7b0b5ecf, huesos-vuelven 950f44dd, editado-tras-huesos 4d195367, piel-dorada 51db02a5, escena 869679d2). Leidos pixel a pixel: posado = chest rot 0.30 con piezas siguiendo al cuerpo inclinado; piel-oculta = solo puntos amarillos, etiqueta Piel: oculta y linea piel oculta (puntos editables); huesos-ocultos = piezas sin marcadores, Huesos: ocultos (edicion bloqueada); edicion-bloqueada = error Huesos ocultos... y rot intacto 0.30 tras ArrowRight; huesos-vuelven = marcadores de vuelta al seleccionar Chest; piel-dorada = Piel activa skin_b, solo piezas dorada+verde siguiendo rot 0.31; escena = seleccion Guardian conservada y rig visible en lienzo.
+
+Estado para assessment: UI-R16 ejecutable en ventana (boton+bandeja+toggle con efecto visible, persistencia de piel activa probada por test; visibilidad de piel es vista local por sesion, no persiste en documento por diseno). UI-R17 ejecutable salvo sub-gesto pulsar la imagen sobre el lienzo para re-entrar desde huesos ocultos: exige enrutado de puntero del lienzo en studio_ui.rs (fuera de reserva, cero diff por encargo) -> obligacion parcial declarada, nunca PASS falso; el resto (ocultar, bloqueo de edicion invisible, re-mostrar al seleccionar en lista) verificado en ventana y test. Pendiente declarado tambien: representacion viva permanece tras salir a Escena (como preview integrada; se resincroniza al volver), binding mecanico raiz<->entidad Guardian sigue siendo presentacion por desplazamiento (raiz -140y solo en esta ventana), malla de piel sin material en el seam integrado (las piezas Region de slot son la piel visible; con el template bipedo por defecto son puntos de 2px).
+
+Riesgos de union: RigPreviewState queda insertado por SyncRigLive en el mundo de la ventana (nadie mas lo posee; al cambiar de escena/proyecto se resincroniza al volver al espacio o queda huerfano hasta entonces); conflictos esperados minimos (un solo archivo; studio_ui intacto). Revert: git revert 45658c5 3016874. Tmpdirs: /var/tmp/mcode-825 (worktree+target con alsa-shim), /var/tmp/mcode-825-tmpdir (TMPDIR, capturas r825full-*, drive825.sh, proyecto-rig825-pristine2). Nada en /tmp.
 
 ---
 <!-- COMMENTS:END -->
