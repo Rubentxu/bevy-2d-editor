@@ -888,7 +888,7 @@ mod tests {
         assert!((rot - 0.23).abs() < 1e-3, "chest rotation {rot}");
         let (_, inst) = state.selected_pair().unwrap();
         assert!(
-            inst.pose.overrides.get(&sid("hand_left")).is_none(),
+            !inst.pose.overrides.contains_key(&sid("hand_left")),
             "other branch untouched"
         );
         // Envelope JSON describes the same rig revision.
