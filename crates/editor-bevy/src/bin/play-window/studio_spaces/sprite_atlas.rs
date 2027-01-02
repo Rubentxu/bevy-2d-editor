@@ -2189,7 +2189,7 @@ mod tests {
         // Meta-only PNG first (3x2), then the authored sidecar
         // (4x3, 2 frames) beside it: the authored source wins,
         // exactly as before this fix.
-        write_meta_only_asset(&dir, "hero", 3, 2, &vec![[1, 2, 3, 255]; 6]);
+        write_meta_only_asset(&dir, "hero", 3, 2, &[[1, 2, 3, 255]; 6]);
         save_sprite_sidecar(&make_doc(), &dir.join("resources/hero.sprite.json")).unwrap();
         let mut st = State::default();
         sync_load(&mut st, &dir, Some("p"), Some("hero.png"));
