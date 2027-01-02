@@ -650,6 +650,28 @@ pub enum AssetIdentityError {
         /// Underlying atlas reason.
         reason: String,
     },
+    /// A use references a path no catalog entry owns (UI-S12
+    /// negative): regeneration refuses before writing anything.
+    #[error(
+        "dangling reference from entity '{entity_id}': '{asset_path}' is not in the catalog; nothing regenerated"
+    )]
+    DanglingReference {
+        /// Entity carrying the dangling reference.
+        entity_id: String,
+        /// Referenced path missing from the catalog.
+        asset_path: String,
+    },
+    /// The pending sidecar targets a different resource than the
+    /// one the use opened: refused before writing anything.
+    #[error(
+        "pending sidecar targets '{pending_ref}' but the use opened '{opened_path}'; nothing regenerated"
+    )]
+    ResourceMismatch {
+        /// Resource the use opened.
+        opened_path: String,
+        /// Resource the pending sidecar targets.
+        pending_ref: String,
+    },
 }
 
 /// Where a use search is anchored: one document/entity/component
@@ -1031,6 +1053,19 @@ pub fn execute_asset_deletion(
         })
 }
 
+/// Authoring space a use reference opens (UI-S12): both map to
+/// the window's single Sprite/Atlas space; the distinction
+/// selects the resource pane inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceSpace {
+    /// A single sprite/texture source (`Sprite2D.asset`,
+    /// `TextureRef.path`).
+    Sprite,
+    /// An atlas source (`AtlasRef`, an `atlas` field, a clip's
+    /// atlas).
+    Atlas,
+}
+
 /// What "open the source from a use" resolves to (UI-S12 domain
 /// leg): the asset path/identity behind one entity's reference,
 /// plus a position snapshot proving the use is untouched. Opening
@@ -1050,14 +1085,37 @@ pub struct OpenedSourceFromUse {
     pub catalog_asset_id: Option<String>,
     /// `editor.Transform2D` translation snapshot, when present.
     pub position: Option<(f64, f64)>,
+    /// Component carrying the winning reference
+    /// (e.g. `editor.Sprite2D`).
+    pub component_type_id: String,
+    /// Field inside that component holding the reference
+    /// (`asset`, `path`, …).
+    pub field_path: String,
+    /// Which authoring space the reference opens.
+    pub space: SourceSpace,
+    /// True when no catalog entry owns `asset_path`: the use
+    /// dangles and must not be regenerated (UI-S12 negative).
+    pub dangling: bool,
+    /// Clip bound on the sprite (`editor.Sprite2D.clip`), when
+    /// linked.
+    pub clip_name: Option<String>,
+    /// Atlas the bound clip reads (the example atlas), when
+    /// linked.
+    pub atlas_path: Option<String>,
+    /// Catalog ID the atlas path resolves to, when registered.
+    pub atlas_catalog_asset_id: Option<String>,
 }
 
 /// Open the source behind `entity_id`'s asset reference in its
-/// scene (UI-S12): prefers reference-bearing components
-/// (`TextureRef`, `Sprite2D`, `AnimationPlayer`, …) in declaration
-/// order, then any string that contains `/` or ends in `.png` /
-/// `.json`. The document is borrowed immutably; returning is
-/// re-reading the same entity, byte-identical.
+/// scene (UI-S12): ranks every path-like reference by component
+/// and field — `Sprite2D.asset` first, then atlas references,
+/// then `TextureRef` — so a decoy path in an unrelated component
+/// never wins by declaration order alone. When the sprite binds
+/// a clip (`editor.Sprite2D.clip`), the clip's atlas follows it
+/// (`atlas_path`): Stanley's reference leads to the example
+/// atlas `movimiento.png`. The document is borrowed immutably;
+/// returning is re-reading the same entity, byte-identical, and
+/// opening never infers a persistent dependency.
 pub fn open_source_from_use(
     document: &editor_model::SceneDocument,
     entity_id: &str,
@@ -1070,68 +1128,293 @@ pub fn open_source_from_use(
         .ok_or_else(|| AssetIdentityError::UnknownAsset {
             asset_id: entity_id.to_string(),
         })?;
-    let mut referenced_path: Option<String> = None;
-    let mut position: Option<(f64, f64)> = None;
-    for component in &entity.components {
-        let type_id = component.type_id.0.as_str();
-        if type_id == "editor.Transform2D"
-            && let Some(t) = component.values.get("translation")
-        {
-            let x = t.get("x").and_then(|v| v.as_f64());
-            let y = t.get("y").and_then(|v| v.as_f64());
-            if let (Some(x), Some(y)) = (x, y) {
-                position = Some((x, y));
-            }
-            continue;
-        }
-        if referenced_path.is_none() {
-            fn gather(value: &serde_json::Value, out: &mut Vec<String>) {
-                match value {
-                    serde_json::Value::String(s) => out.push(s.clone()),
-                    serde_json::Value::Array(items) => {
-                        for item in items {
-                            gather(item, out);
-                        }
-                    }
-                    serde_json::Value::Object(map) => {
-                        for item in map.values() {
-                            gather(item, out);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let mut all = Vec::new();
-            gather(&component.values, &mut all);
-            let preferred = matches!(
-                type_id,
-                "editor.TextureRef"
-                    | "editor.Sprite2D"
-                    | "editor.AnimationPlayer"
-                    | "editor.AtlasRef"
-            );
-            for candidate in all {
-                let path_like = candidate.contains('/')
-                    || candidate.ends_with(".png")
-                    || candidate.ends_with(".json");
-                if path_like && (preferred || referenced_path.is_none()) {
-                    referenced_path = Some(candidate);
-                    break;
-                }
-            }
+    fn entity_position(entity: &editor_model::Entity) -> Option<(f64, f64)> {
+        let transform = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.0.as_str() == "editor.Transform2D")?;
+        let t = transform.values.get("translation")?;
+        let x = t.get("x").and_then(|v| v.as_f64());
+        let y = t.get("y").and_then(|v| v.as_f64());
+        match (x, y) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => None,
         }
     }
-    let asset_path = referenced_path.ok_or_else(|| AssetIdentityError::UnknownAsset {
-        asset_id: entity_id.to_string(),
-    })?;
-    let catalog_asset_id = catalog.resolve_path(&asset_path).map(str::to_string);
+    fn gather_refs(value: &serde_json::Value, field_path: &str, out: &mut Vec<(String, String)>) {
+        match value {
+            serde_json::Value::String(s) => {
+                out.push((field_path.to_string(), s.clone()));
+            }
+            serde_json::Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    gather_refs(item, &format!("{field_path}[{index}]"), out);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    let path = if field_path.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{field_path}.{key}")
+                    };
+                    gather_refs(item, &path, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let position = entity_position(entity);
+    let mut clip_name: Option<String> = None;
+    struct Candidate {
+        rank: u8,
+        order: usize,
+        component_type_id: String,
+        field_path: String,
+        value: String,
+    }
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut order = 0usize;
+    for component in &entity.components {
+        let type_id = component.type_id.0.as_str();
+        if type_id == "editor.Transform2D" {
+            continue;
+        }
+        if type_id == "editor.Sprite2D" && clip_name.is_none() {
+            let clip = component
+                .values
+                .get("clip")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty());
+            if let Some(clip) = clip {
+                clip_name = Some(clip.to_string());
+            }
+        }
+        let mut refs: Vec<(String, String)> = Vec::new();
+        gather_refs(&component.values, "", &mut refs);
+        for (field_path, value) in refs {
+            let path_like =
+                value.contains('/') || value.ends_with(".png") || value.ends_with(".json");
+            if !path_like {
+                continue;
+            }
+            let rank = match (type_id, field_path.as_str()) {
+                ("editor.Sprite2D", "asset") => 0,
+                ("editor.AtlasRef", _) => 1,
+                ("editor.TextureRef", "path" | "asset") => 2,
+                ("editor.Sprite2D", _) => 3,
+                ("editor.AnimationPlayer", _) => 4,
+                ("editor.TextureRef", _) => 5,
+                _ => 6,
+            };
+            candidates.push(Candidate {
+                rank,
+                order,
+                component_type_id: type_id.to_string(),
+                field_path,
+                value,
+            });
+            order += 1;
+        }
+    }
+    candidates.sort_by_key(|candidate| (candidate.rank, candidate.order));
+    let winner = candidates
+        .into_iter()
+        .next()
+        .ok_or_else(|| AssetIdentityError::UnknownAsset {
+            asset_id: entity_id.to_string(),
+        })?;
+    let is_atlas = winner.component_type_id == "editor.AtlasRef" || winner.field_path == "atlas";
+    let space = if is_atlas {
+        SourceSpace::Atlas
+    } else {
+        SourceSpace::Sprite
+    };
+    let catalog_asset_id = catalog.resolve_path(&winner.value).map(str::to_string);
+    let dangling = catalog_asset_id.is_none();
+    let (atlas_path, atlas_catalog_asset_id) = match &clip_name {
+        Some(name) => match document.animation_clip(name) {
+            Some(clip) if !clip.atlas.is_empty() => {
+                let resolved = catalog.resolve_path(&clip.atlas).map(str::to_string);
+                (Some(clip.atlas), resolved)
+            }
+            _ => (None, None),
+        },
+        None => (None, None),
+    };
     Ok(OpenedSourceFromUse {
         scene_id: document.scene_id.clone(),
         entity_id: entity.id.as_str().to_string(),
         entity_name: entity.name.clone(),
-        asset_path,
+        asset_path: winner.value,
         catalog_asset_id,
         position,
+        component_type_id: winner.component_type_id,
+        field_path: winner.field_path,
+        space,
+        dangling,
+        clip_name,
+        atlas_path,
+        atlas_catalog_asset_id,
+    })
+}
+
+/// One traced use enriched for the return trip (UI-S12): where
+/// the reference lives, the carrier's position snapshot and the
+/// catalog identity the matched value resolves to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourceUse {
+    /// Scene that contains the use (`SceneDocument::scene_id`).
+    pub scene_id: String,
+    /// Entity (or scene instance) carrying the reference.
+    pub entity_id: String,
+    /// Entity display name, when the carrier is an entity.
+    pub entity_name: String,
+    /// Component type carrying the reference.
+    pub component_type_id: String,
+    /// JSON field path inside the component values.
+    pub field_path: String,
+    /// Exact string that matched (asset ID or logical path).
+    pub matched_value: String,
+    /// Carrier `editor.Transform2D` translation, when present.
+    pub position: Option<(f64, f64)>,
+    /// Catalog ID `matched_value` resolves to (as ID or as
+    /// path), when registered; `None` marks a dangling use.
+    pub catalog_asset_id: Option<String>,
+}
+
+/// Trace every use of `needle` (a persistent asset ID or a
+/// logical path) across `documents`, enriched with position and
+/// catalog identity and sorted by scene/entity/field (UI-S12
+/// return leg: from the opened resource back to its uses). Pure
+/// read — tracing writes nothing.
+pub fn trace_resource_uses(
+    documents: &[editor_model::SceneDocument],
+    needle: &str,
+    catalog: &editor_model::scene_asset_catalog::SceneAssetCatalog,
+) -> Vec<ResourceUse> {
+    fn position_of(
+        documents: &[editor_model::SceneDocument],
+        scene_id: &str,
+        entity_id: &str,
+    ) -> Option<(f64, f64)> {
+        let document = documents.iter().find(|d| d.scene_id == scene_id)?;
+        let entity = document
+            .entities
+            .iter()
+            .find(|e| e.id.as_str() == entity_id)?;
+        let transform = entity
+            .components
+            .iter()
+            .find(|c| c.type_id.0.as_str() == "editor.Transform2D")?;
+        let t = transform.values.get("translation")?;
+        let x = t.get("x").and_then(|v| v.as_f64());
+        let y = t.get("y").and_then(|v| v.as_f64());
+        match (x, y) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => None,
+        }
+    }
+    let mut out: Vec<ResourceUse> = find_asset_uses(documents, needle)
+        .into_iter()
+        .map(|use_| {
+            let position = position_of(documents, &use_.scene_id, &use_.entity_id);
+            let catalog_asset_id = catalog
+                .get(&use_.matched_value)
+                .map(|entry| entry.asset_id.clone())
+                .or_else(|| {
+                    catalog
+                        .resolve_path(&use_.matched_value)
+                        .map(str::to_string)
+                });
+            ResourceUse {
+                scene_id: use_.scene_id,
+                entity_id: use_.entity_id,
+                entity_name: use_.entity_name,
+                component_type_id: use_.component_type_id,
+                field_path: use_.field_path,
+                matched_value: use_.matched_value,
+                position,
+                catalog_asset_id,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.scene_id
+            .cmp(&b.scene_id)
+            .then_with(|| a.entity_id.cmp(&b.entity_id))
+            .then_with(|| a.component_type_id.cmp(&b.component_type_id))
+            .then_with(|| a.field_path.cmp(&b.field_path))
+    });
+    out
+}
+
+/// Outcome of regenerating the resource behind one use (UI-S12):
+/// the opened resolution before/after (identity must match), the
+/// derivatives invalidated by the regeneration and the undo
+/// record restoring the previous sidecar.
+#[derive(Debug, Clone)]
+pub struct RegenerationFromUse {
+    /// Resolution of the use before regeneration.
+    pub opened: OpenedSourceFromUse,
+    /// Resolution of the same use after regeneration.
+    pub reopened: OpenedSourceFromUse,
+    /// Derivative IDs invalidated by the regeneration.
+    pub stale_derivative_ids: Vec<String>,
+    /// Undo record for the committed sidecar.
+    pub undo: ReimportUndo,
+}
+
+/// Regenerate the resource behind one use without changing its
+/// identity (UI-S12): resolves the use, refuses dangling
+/// references and sidecars targeting another resource before
+/// writing anything, then commits the pending sidecar under the
+/// checked-revision rule. The catalog ID and the use's stored
+/// path are untouched by construction — only the sidecar
+/// (source fingerprint/mappings) moves, invalidating exactly the
+/// derivatives whose mappings changed.
+pub fn regenerate_from_use(
+    store: &dyn ProjectStore,
+    document: &editor_model::SceneDocument,
+    entity_id: &str,
+    catalog: &editor_model::scene_asset_catalog::SceneAssetCatalog,
+    pending: &PendingReimportSidecar,
+    expected_current_fingerprint: Option<&str>,
+) -> Result<RegenerationFromUse, AssetIdentityError> {
+    let opened = open_source_from_use(document, entity_id, catalog)?;
+    if opened.dangling {
+        return Err(AssetIdentityError::DanglingReference {
+            entity_id: entity_id.to_string(),
+            asset_path: opened.asset_path.clone(),
+        });
+    }
+    if pending.resource_ref != opened.asset_path {
+        return Err(AssetIdentityError::ResourceMismatch {
+            opened_path: opened.asset_path.clone(),
+            pending_ref: pending.resource_ref.clone(),
+        });
+    }
+    let undo = commit_pending_sidecar_checked(store, pending, expected_current_fingerprint)?;
+    let stale_derivative_ids = match &undo.previous_sidecar {
+        Some(previous) => stale_derivative_ids(previous, &undo.committed_sidecar),
+        None => {
+            let mut ids: Vec<String> = undo
+                .committed_sidecar
+                .mappings
+                .iter()
+                .map(|mapping| mapping.source_object_id.clone())
+                .collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        }
+    };
+    let reopened = open_source_from_use(document, entity_id, catalog)?;
+    Ok(RegenerationFromUse {
+        opened,
+        reopened,
+        stale_derivative_ids,
+        undo,
     })
 }
 
@@ -2488,6 +2771,260 @@ mod tests {
         assert_eq!(doc.canonical_bytes(), bytes_before);
         let reopened = open_source_from_use(doc, "player_id", &catalog).unwrap();
         assert_eq!(reopened, opened);
+    }
+
+    fn b05_stanley_catalog() -> editor_model::scene_asset_catalog::SceneAssetCatalog {
+        use editor_model::scene_asset::SceneAssetRole;
+        use editor_model::scene_asset_catalog::SceneAssetCatalogEntry;
+        let mut catalog = editor_model::scene_asset_catalog::SceneAssetCatalog::new();
+        for (asset_id, logical_path) in [
+            ("id_stanley", "stanley.png"),
+            ("id_atlas", "movimiento.png"),
+        ] {
+            catalog
+                .register(SceneAssetCatalogEntry {
+                    asset_id: asset_id.to_string(),
+                    logical_path: logical_path.to_string(),
+                    role: SceneAssetRole::Actor,
+                    current_version: 1,
+                    tags: vec![],
+                    created_at: 1000,
+                    updated_at: 1000,
+                    preview_resource: None,
+                })
+                .unwrap();
+        }
+        catalog
+    }
+
+    /// Starter-room Stanley (muelle shape): a decoy script path is
+    /// declared FIRST, then the sprite. The scene defines the
+    /// Correr clip over the example atlas; `linked` decides
+    /// whether the sprite binds it.
+    fn b05_stanley_doc(linked: bool) -> editor_model::SceneDocument {
+        let mut sprite = serde_json::json!({"asset": "stanley.png", "anchor": "Center"});
+        if linked {
+            sprite["clip"] = serde_json::json!("Correr");
+        }
+        let value = serde_json::json!({
+            "version": "0.1", "scene_id": "muelle", "name": "El muelle",
+            "entities": [{ "id": "player", "name": "Stanley", "components": [
+                {"type_id": "editor.ScriptRef", "values": {"path": "scripts/ai.json"}},
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": -270.0, "y": -116.0}, "rotation": 0.0, "scale": {"x": 1.0, "y": 1.0}}},
+                {"type_id": "editor.Sprite2D", "values": sprite},
+                {"type_id": "editor.Visible", "values": {"visible": true}}
+            ]}]
+        });
+        let mut doc: editor_model::SceneDocument =
+            serde_json::from_value(value).expect("stanley fixture parses");
+        doc.set_animation_clips(vec![editor_model::animation_clip::AnimationClip {
+            name: "Correr".to_string(),
+            atlas: "movimiento.png".to_string(),
+            frames: vec![editor_model::animation_clip::AtlasRect {
+                x: 0,
+                y: 384,
+                w: 160,
+                h: 128,
+            }],
+            frame_duration_ms: 50,
+            loop_: true,
+            markers: vec![editor_model::animation_clip::AnimationMarker {
+                name: "paso".to_string(),
+                elapsed_ms: 0,
+            }],
+            frame_durations_ms: Vec::new(),
+        }]);
+        doc
+    }
+
+    #[test]
+    fn b05_ui_s12_stanley_sprite_and_example_atlas_open_and_return() {
+        let catalog = b05_stanley_catalog();
+        let doc = b05_stanley_doc(true);
+        let bytes_before = doc.canonical_bytes();
+
+        let opened = open_source_from_use(&doc, "player", &catalog)
+            .expect("Stanley use resolves to its sprite source");
+        // The decoy script path loses to Sprite2D.asset despite
+        // being declared first.
+        assert_eq!(opened.asset_path, "stanley.png");
+        assert_eq!(opened.component_type_id, "editor.Sprite2D");
+        assert_eq!(opened.field_path, "asset");
+        assert_eq!(opened.space, SourceSpace::Sprite);
+        assert_eq!(opened.catalog_asset_id.as_deref(), Some("id_stanley"));
+        assert!(!opened.dangling);
+        assert_eq!(opened.entity_name, "Stanley");
+        assert_eq!(opened.position, Some((-270.0, -116.0)));
+        // The bound clip leads the reference to the example atlas.
+        assert_eq!(opened.clip_name.as_deref(), Some("Correr"));
+        assert_eq!(opened.atlas_path.as_deref(), Some("movimiento.png"));
+        assert_eq!(opened.atlas_catalog_asset_id.as_deref(), Some("id_atlas"));
+
+        // Returning recovers player and position exactly; opening
+        // inferred no dependency and wrote nothing.
+        assert_eq!(doc.canonical_bytes(), bytes_before);
+        let reopened = open_source_from_use(&doc, "player", &catalog).unwrap();
+        assert_eq!(reopened, opened);
+
+        // Unlinked sprite: same sprite resolution, no atlas follow.
+        let unlinked = b05_stanley_doc(false);
+        let opened_unlinked = open_source_from_use(&unlinked, "player", &catalog).unwrap();
+        assert_eq!(opened_unlinked.asset_path, "stanley.png");
+        assert_eq!(opened_unlinked.clip_name, None);
+        assert_eq!(opened_unlinked.atlas_path, None);
+        assert_eq!(opened_unlinked.atlas_catalog_asset_id, None);
+    }
+
+    #[test]
+    fn b05_ui_s12_atlas_only_reference_opens_atlas_space() {
+        let catalog = b05_stanley_catalog();
+        let value = serde_json::json!({
+            "version": "0.1", "scene_id": "muelle", "name": "El muelle",
+            "entities": [{ "id": "player", "name": "Stanley", "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": -270.0, "y": -116.0}}},
+                {"type_id": "editor.AtlasRef", "values": {"path": "movimiento.png"}}
+            ]}]
+        });
+        let doc: editor_model::SceneDocument =
+            serde_json::from_value(value).expect("atlas fixture parses");
+        let opened = open_source_from_use(&doc, "player", &catalog).unwrap();
+        assert_eq!(opened.asset_path, "movimiento.png");
+        assert_eq!(opened.component_type_id, "editor.AtlasRef");
+        assert_eq!(opened.space, SourceSpace::Atlas);
+        assert_eq!(opened.catalog_asset_id.as_deref(), Some("id_atlas"));
+        assert!(!opened.dangling);
+        assert_eq!(opened.position, Some((-270.0, -116.0)));
+    }
+
+    #[test]
+    fn b05_ui_s12_regeneration_from_use_preserves_identity_and_traces_uses() {
+        let store = b05_store();
+        let catalog = b05_catalog();
+        let docs = vec![
+            b05_scene("muelle", "player", "textures/player.png"),
+            b05_scene("sala", "player", "textures/player.png"),
+        ];
+        let bytes_before: Vec<_> = docs.iter().map(|d| d.canonical_bytes()).collect();
+        let fp_v1 = compute_fingerprint(b"png-v1");
+        let pending = PendingReimportSidecar {
+            resource_ref: "textures/player.png".to_string(),
+            sidecar: b05_png_sidecar(&compute_fingerprint(b"png-v2"), "textures/other.png"),
+        };
+
+        let regen = regenerate_from_use(
+            &store,
+            &docs[0],
+            "player_id",
+            &catalog,
+            &pending,
+            Some(&fp_v1),
+        )
+        .expect("regeneration from use commits");
+        // Identity intact: same catalog ID and stored path before
+        // and after; only frame:0 derivative went stale.
+        assert_eq!(regen.opened.catalog_asset_id.as_deref(), Some("id_png_1"));
+        assert_eq!(regen.reopened, regen.opened);
+        assert_eq!(regen.stale_derivative_ids, vec!["frame:0".to_string()]);
+        assert_eq!(
+            load_sidecar(&store, "textures/player.png")
+                .unwrap()
+                .unwrap()
+                .fingerprint,
+            compute_fingerprint(b"png-v2")
+        );
+        // Documents untouched by opening/regenerating.
+        let bytes_after: Vec<_> = docs.iter().map(|d| d.canonical_bytes()).collect();
+        assert_eq!(bytes_after, bytes_before);
+
+        // Return leg: the resource traces back to both uses with
+        // player positions and the unchanged catalog identity.
+        let uses = trace_resource_uses(&docs, "textures/player.png", &catalog);
+        assert_eq!(uses.len(), 2);
+        assert_eq!(uses[0].scene_id, "muelle");
+        assert_eq!(uses[1].scene_id, "sala");
+        for use_ in &uses {
+            assert_eq!(use_.entity_id, "player_id");
+            assert_eq!(use_.entity_name, "player");
+            assert_eq!(use_.position, Some((-270.0, -116.0)));
+            assert_eq!(use_.catalog_asset_id.as_deref(), Some("id_png_1"));
+        }
+    }
+
+    #[test]
+    fn b05_ui_s12_dangling_reference_named_regeneration_refuses() {
+        let store = b05_store();
+        let catalog = b05_catalog();
+        let sidecar_before = store.read("textures/player.png.meta.json").unwrap();
+        let doc = b05_scene("muelle", "player", "textures/ghost.png");
+        let bytes_before = doc.canonical_bytes();
+
+        // Dangling resolves as dangling (never as a valid source).
+        let opened = open_source_from_use(&doc, "player_id", &catalog).unwrap();
+        assert_eq!(opened.asset_path, "textures/ghost.png");
+        assert!(opened.dangling);
+        assert_eq!(opened.catalog_asset_id, None);
+        let uses = trace_resource_uses(std::slice::from_ref(&doc), "textures/ghost.png", &catalog);
+        assert_eq!(uses.len(), 1);
+        assert_eq!(uses[0].catalog_asset_id, None);
+        assert_eq!(uses[0].position, Some((-270.0, -116.0)));
+
+        // Regeneration refuses naming the dangling reference and
+        // writes nothing.
+        let pending = PendingReimportSidecar {
+            resource_ref: "textures/ghost.png".to_string(),
+            sidecar: b05_png_sidecar(&compute_fingerprint(b"png-v2"), "textures/ghost.png"),
+        };
+        let err = regenerate_from_use(&store, &doc, "player_id", &catalog, &pending, None)
+            .expect_err("dangling use must refuse regeneration");
+        assert!(
+            matches!(&err, AssetIdentityError::DanglingReference { entity_id, asset_path } if entity_id == "player_id" && asset_path == "textures/ghost.png"),
+            "got: {err:?}"
+        );
+        assert!(err.to_string().contains("textures/ghost.png"));
+        assert_eq!(
+            store.read("textures/player.png.meta.json").unwrap(),
+            sidecar_before
+        );
+        assert_eq!(doc.canonical_bytes(), bytes_before);
+
+        // Sidecar targeting another resource than the opened one
+        // also refuses before writing.
+        let valid_doc = b05_scene("muelle", "player", "textures/player.png");
+        let wrong = PendingReimportSidecar {
+            resource_ref: "textures/other.png".to_string(),
+            sidecar: b05_png_sidecar(&compute_fingerprint(b"png-v2"), "textures/other.png"),
+        };
+        let err = regenerate_from_use(&store, &valid_doc, "player_id", &catalog, &wrong, None)
+            .expect_err("mismatched pending sidecar must refuse");
+        assert!(
+            matches!(&err, AssetIdentityError::ResourceMismatch { opened_path, pending_ref } if opened_path == "textures/player.png" && pending_ref == "textures/other.png"),
+            "got: {err:?}"
+        );
+        assert_eq!(
+            store.read("textures/player.png.meta.json").unwrap(),
+            sidecar_before
+        );
+
+        // Unknown entity and reference-less entity stay refused.
+        let err = open_source_from_use(&doc, "nope", &catalog).expect_err("unknown entity");
+        assert!(
+            matches!(&err, AssetIdentityError::UnknownAsset { asset_id } if asset_id == "nope"),
+            "got: {err:?}"
+        );
+        let bare = serde_json::json!({
+            "version": "0.1", "scene_id": "muelle", "name": "El muelle",
+            "entities": [{ "id": "bare", "name": "Bare", "components": [
+                {"type_id": "editor.Transform2D", "values": {"translation": {"x": 0.0, "y": 0.0}}}
+            ]}]
+        });
+        let bare_doc: editor_model::SceneDocument =
+            serde_json::from_value(bare).expect("bare fixture parses");
+        let err = open_source_from_use(&bare_doc, "bare", &catalog)
+            .expect_err("reference-less entity must refuse");
+        assert!(
+            matches!(&err, AssetIdentityError::UnknownAsset { asset_id } if asset_id == "bare"),
+            "got: {err:?}"
+        );
     }
 
     fn b05_atlas_source(id: &str, hash: &str) -> editor_model::atlas::AtlasSource {
