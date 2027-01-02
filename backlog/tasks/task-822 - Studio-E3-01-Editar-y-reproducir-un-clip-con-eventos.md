@@ -122,6 +122,12 @@ Live notes: 822b-reproduciendo-a/b Eventos 10->19 with ultimo evento pisada (onc
 
 Union risks: studio_ui.rs hunks overlap 820 registration sites (mod decl, ResMut images convergent, tools tuple, input branch, panel swap) — textual conflicts expected at union, semantics disjoint per space. 824 must consume animation::State transport for A16. Panel relies on Studio doc/json/root/status + refresh_dirty/autosave_draft via descendant visibility (no studio.rs change). Revert: git revert 9442811 e1f76d8 39e4278 (claim db196aa board-only). Tmpdirs: worktree /var/tmp/mcode-822 (target incl. alsa-shim), TMPDIR /var/tmp/mcode-822-tmpdir (drive822.sh, capturas822/, proyecto822/; podman :Z relabel applied to mounts, host access verified after).
 
+created: 2027-01-02T05:05:26Z
+
+---
+
+Post-rebase addendum (TASK-822 integration onto origin/main e268e8f, no close): rebased 8c7d537/71e1fcf/3bb49eb/a43d486/05e9cdc onto e268e8f (TASK-820 union). studio_ui.rs textual conflicts at every 820 registration site resolved keeping BOTH sides (mod decls, State resources, sprite_atlas::panel() + animation::panel(), ResMut images + identity, ToolsQuery with sprite+animation Button arms, SpriteAtlas and Animation input branches). Union follow-ups: 1824ea1 (animation tick generic query filters + focal clippy debt cleared in the panel) and f09eb19 (SpriteRes/AnimRes bundled SystemParams — 18 bare input params exceeded Bevy's system-parameter limit with both spaces registered; Animation canvas/label queries carry Without<SpriteAtlas> filters against B0001). Focal re-runs: bin play-window 121/121 (animation 12/12, sprite_atlas 8/8, space_tests 2/2); focal clippy 0 warnings in touched files. Native-studio acceptance (UI-A01..A16) still pending per the evidence above — the task stays In Progress and AC6 stays open; integration onto origin/main does not close it.
+
 ---
 <!-- COMMENTS:END -->
 
